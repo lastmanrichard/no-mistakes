@@ -287,7 +287,9 @@ func TestRebaseStep_FixModeNonConflictFailureReturnsError(t *testing.T) {
 	gitCmd(t, dir, "push", "origin", "main")
 	gitCmd(t, dir, "checkout", "feature")
 
-	// Dirty the working tree so rebase fails without conflict
+	// Dirty the working tree so rebase fails without conflict. Disable
+	// autoStash locally so an ambient user setting cannot mask that trigger.
+	gitCmd(t, dir, "config", "rebase.autoStash", "false")
 	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("dirty\n"), 0o644)
 
 	ag := &mockAgent{name: "test"}
@@ -337,7 +339,14 @@ func TestRebaseStep_NonConflictFailureWithRebaseMetadataReturnsError(t *testing.
 	gitCmd(t, dir, "checkout", "feature")
 
 	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("dirty\n"), 0o644)
+	// Leftover rebase metadata makes git refuse the rebase outright, whatever
+	// the ambient autostash setting. --git-path answers relative to the
+	// repository, so resolve it against dir exactly as rebaseInProgress
+	// resolves it against the work dir.
 	rebaseMergeDir := gitCmd(t, dir, "rev-parse", "--git-path", "rebase-merge")
+	if !filepath.IsAbs(rebaseMergeDir) {
+		rebaseMergeDir = filepath.Join(dir, rebaseMergeDir)
+	}
 	if err := os.MkdirAll(rebaseMergeDir, 0o755); err != nil {
 		t.Fatalf("mkdir rebase metadata: %v", err)
 	}
