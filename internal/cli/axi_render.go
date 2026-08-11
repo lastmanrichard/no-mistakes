@@ -10,6 +10,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/provenance"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/spf13/cobra"
 )
@@ -103,6 +104,7 @@ type runView struct {
 	CIReady                  bool
 	CIReadyNoCI              bool
 	ImplementationProvider   string
+	Implementation           provenance.Implementation
 	ReviewerProvider         string
 	ReviewerModel            string
 	ObservedReviewerProvider string
@@ -126,6 +128,7 @@ func runViewFromIPC(r *ipc.RunInfo) runView {
 		AwaitingAgentSince: r.AwaitingAgentSince,
 	}
 	populateIndependentReviewView(&rv, r.ImplementationProvider, r.ReviewerProvider, r.ReviewerModel, r.ObservedReviewerProvider, r.ObservedReviewerModel)
+	rv.Implementation = runImplementation(r)
 	if r.PRURL != nil {
 		rv.PRURL = *r.PRURL
 	}
@@ -166,6 +169,7 @@ func runViewFromDB(r *db.Run, steps []*db.StepResult) runView {
 		AwaitingAgentSince: r.AwaitingAgentSince,
 	}
 	populateIndependentReviewView(&rv, r.ImplementationProvider, r.ReviewerProvider, r.ReviewerModel, r.ObservedReviewerProvider, r.ObservedReviewerModel)
+	rv.Implementation = r.Implementation()
 	if r.PRURL != nil {
 		rv.PRURL = *r.PRURL
 	}
@@ -449,6 +453,19 @@ func runObjectFieldWithKey(key string, rv runView) toon.Field {
 		fields = append(fields, toon.Field{Key: "awaiting_agent", Value: formatParkedFor(*rv.AwaitingAgentSince)})
 	}
 	fields = append(fields, toon.Field{Key: "head", Value: shortSHA(rv.HeadSHA)})
+	// Passive implementation provenance sits beside the independent-review
+	// evidence so one read answers "who implemented this, and who reviewed it".
+	// It is present only when the caller declared it, and it drives nothing.
+	if !rv.Implementation.IsZero() {
+		implementationFields := make([]toon.Field, 0, 3)
+		for _, field := range rv.Implementation.Fields() {
+			if field.Value == "" {
+				continue
+			}
+			implementationFields = append(implementationFields, toon.Field{Key: field.Name, Value: field.Value})
+		}
+		fields = append(fields, toon.Field{Key: "implementation", Value: toon.NewObject(implementationFields...)})
+	}
 	if rv.ImplementationProvider != "" {
 		reviewFields := []toon.Field{{Key: "implementation_provider", Value: rv.ImplementationProvider}}
 		if rv.ReviewerProvider != "" {

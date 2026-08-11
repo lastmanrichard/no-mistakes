@@ -782,7 +782,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		runID, err := mgr.HandleRerun(ctx, p.RepoID, p.Branch, p.PreviousRunID, p.SkipSteps, p.Intent, p.ImplementationProvider)
+		runID, err := mgr.HandleRerun(ctx, p.RepoID, p.Branch, p.PreviousRunID, p.SkipSteps, p.Intent, p.ImplementationProvider, p.Implementation)
 		if err != nil {
 			return nil, err
 		}
@@ -915,6 +915,9 @@ func runToInfo(d *db.DB, r *db.Run, steps []*db.StepResult) *ipc.RunInfo {
 		BaseSHA:                  r.BaseSHA,
 		Status:                   r.Status,
 		ImplementationProvider:   r.ImplementationProvider,
+		ImplementationHarness:    r.ImplementationHarness,
+		ImplementationModel:      r.ImplementationModel,
+		ImplementationEffort:     r.ImplementationEffort,
 		ReviewerProvider:         r.ReviewerProvider,
 		ReviewerModel:            r.ReviewerModel,
 		ObservedReviewerProvider: r.ObservedReviewerProvider,

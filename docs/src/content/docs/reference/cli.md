@@ -88,6 +88,7 @@ An active run on another branch does not block starting validation for the curre
 no-mistakes axi run --intent "the user's goal"
 no-mistakes axi run --intent "the user's goal" --skip test,lint
 no-mistakes axi run --intent "the user's goal" --implementation-provider openai
+no-mistakes axi run --intent "the user's goal" --implementation-harness pi --implementation-model gpt-5.6-sol --implementation-effort high
 no-mistakes axi run --intent "the user's goal" --yes
 ```
 
@@ -97,6 +98,9 @@ no-mistakes axi run --intent "the user's goal" --yes
 | `-y`, `--yes` | `bool`   | `false` | Auto-resolve every gate until a decision point or outcome        |
 | `--skip`      | `string` | (none)  | Comma-separated pipeline steps to skip                           |
 | `--implementation-provider` | `string` | (none) | Implementation provider family (`openai` or `anthropic`); require opposite-family AI review |
+| `--implementation-harness` | `string` | (none) | Short identifier for the harness that implemented the change (passive provenance) |
+| `--implementation-model` | `string` | (none) | Short identifier for the implementing model (passive provenance) |
+| `--implementation-effort` | `string` | (none) | Short identifier for the reasoning effort the implementer ran at (passive provenance) |
 
 `--intent` is not a description of the diff.
 It is the user's goal or request, and no-mistakes uses it verbatim instead of transcript inference.
@@ -105,6 +109,9 @@ When starting a new run, `axi run` refuses the default branch and uncommitted wo
 Reattaching to an in-flight run does not require `--intent`.
 `--implementation-provider` is optional and preserves existing behavior when absent. When present on a new run, it is immutable provenance and requests independent review: OpenAI implementation selects the supported Claude reviewer with the current `opus` model, while Anthropic implementation selects the supported Codex reviewer with `gpt-5.6-sol`. Only session-free AI review turns use that reviewer; review fixes and all other steps retain the configured pipeline agent. An unknown provider, a conflicting value on reattach or rerun, an unavailable or unauthenticated opposite-provider CLI, or reported provider/model evidence that does not match the catalog selection fails closed. Skipping Review, or a Review pass with no reviewable paths, does not probe or select a reviewer.
 The run object exposes `independent_review.implementation_provider`, then selected and observed provider/model evidence once available; `axi status`, run responses, reattachment, and inherited reruns read the same persisted state. No credentials or auth-command output are stored or rendered.
+`--implementation-harness`, `--implementation-model`, and `--implementation-effort` record optional immutable provenance about how the change was produced. They are passive: they select no reviewer and no agent, change no gate, and are absent by default, so omitting them preserves existing behavior exactly. Each value is canonicalized (trimmed and lowercased) and bounded to at most 64 characters of letters, digits, and `.` `_` `-` `+`; anything else - a path, a URL, a credential, whitespace, a multi-line value - is refused before a run starts. Declare them only when you know how the change was produced; never pass prompts, command arguments, file paths, or secret-bearing values.
+On reattachment they must match what the run already recorded: adding, dropping, or changing a descriptor is refused rather than rewriting history. A rerun inherits the selected prior run's provenance when you do not repeat it, and refuses a conflicting value; a rerun of a run that declared none accepts a fresh declaration, because a rerun creates a new run.
+The run object exposes them as `implementation.harness`, `implementation.model`, and `implementation.effort`, rendered beside `independent_review` and present only for the descriptors that were declared.
 Reattachment accepts either the run's immutable submitted head or its current pipeline head, so pipeline-created fix commits do not detach an unchanged submitting worktree.
 When neither identity matches, `axi run` keeps the fresh-run path but refuses a gate push while `branch_sync` says the pipeline still owns the branch.
 That refusal returns the complete structured state and its `continue_active_run` or `recover_custody` next action instead of a raw Git non-fast-forward.
@@ -384,15 +391,18 @@ no-mistakes stats
 Displays total changes, rescued changes, rescue rate, reported and fixed mistakes, fixes by pipeline step, and the top repos by rescue activity.
 
 Use `--agents` for local, per-purpose agent performance aggregates: duration and the subprocess-vs-model time split, session mode, errors, the token totals (input, output, cache-read, cache-creation, fresh input, reasoning), and the model round-trip and tool-category activity histogram, with a `METRICS` coverage count that tells a real zero apart from missing instrumentation.
-Use `--run <id>` to inspect the individual agent invocations for one run - including each invocation's per-round token deltas next to the raw (cumulative for resumed sessions) counters, tool-category breakdown, workload size, finding count, and fallback reason - plus the total time parked at approval gates; it implies `--agents`.
+Use `--implementations` to compare the implementation identities recorded on runs: each row is a `provider/harness/model/effort` identity (with `-` for a part that was not declared) alongside the evidence already stored for its runs - pipeline outcome, local Test failures, CI readiness and merges, review rounds and fix rounds, reported and fixed findings, agent invocation count, agent and parked time, token totals, and workload size. Runs recorded before implementation provenance existed are grouped under the fully undeclared identity rather than dropped.
+Use `--run <id>` to inspect the individual agent invocations for one run - including each invocation's per-round token deltas next to the raw (cumulative for resumed sessions) counters, tool-category breakdown, workload size, finding count, and fallback reason - plus the total time parked at approval gates and the run's implementation identity and recorded reviewer; it implies `--agents`.
 Nullable fields an adapter did not report render as `-` (unknown), which is distinct from a recorded `0`; the legacy raw input, output, and cache-read counters remain numeric.
 
 ```sh
 no-mistakes stats --agents
+no-mistakes stats --implementations
 no-mistakes stats --run <id>
 ```
 
 This detailed performance evidence stays local in `state.sqlite`; it is not sent to telemetry.
+Implementation provenance is local evidence on the same terms: the run ID joins it to the step results, review rounds, and agent invocations already stored there, so comparing implementation identities needs no separate analytics store. Remote telemetry records only whether a run declared provenance, never its values.
 The field definitions and their local/remote split are owned by [the environment reference](/reference/environment/#what-stays-local-and-what-leaves-the-machine).
 
 ## no-mistakes doctor

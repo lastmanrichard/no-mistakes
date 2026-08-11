@@ -25,6 +25,7 @@ const (
 
 func newStatsCmd() *cobra.Command {
 	var agents bool
+	var implementations bool
 	var runID string
 	cmd := &cobra.Command{
 		Use:   "stats",
@@ -38,6 +39,9 @@ func newStatsCmd() *cobra.Command {
 				}
 				defer database.Close()
 
+				if implementations {
+					return renderImplementationReport(cmd.OutOrStdout(), database)
+				}
 				if agents || runID != "" {
 					return renderAgentPerfReport(cmd.OutOrStdout(), database, runID)
 				}
@@ -53,8 +57,57 @@ func newStatsCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&agents, "agents", false, "show local agent performance telemetry (per-purpose invocation aggregates)")
+	cmd.Flags().BoolVar(&implementations, "implementations", false, "compare recorded implementation identities (provider/harness/model/effort) across runs")
 	cmd.Flags().StringVar(&runID, "run", "", "show one run's agent invocations and parked time (implies --agents)")
 	return cmd
+}
+
+// renderImplementationReport compares the implementation identities recorded on
+// runs. It is the local join between declared implementation provenance and the
+// evidence the pipeline already stores: pipeline outcome, review workload,
+// findings and fixes, test and delivery outcome, and agent cost. Like the rest
+// of this command it is read-only and stays local.
+func renderImplementationReport(w io.Writer, database *db.DB) error {
+	report, err := database.ImplementationStatsReport()
+	if err != nil {
+		return fmt.Errorf("implementation stats: %w", err)
+	}
+	if len(report) == 0 {
+		fmt.Fprintln(w, "no runs recorded yet")
+		return nil
+	}
+	fmt.Fprintln(w, "IMPLEMENTATION is provider/harness/model/effort; \"-\" means that part was not declared.")
+	fmt.Fprintln(w, "Join further evidence per run with `no-mistakes stats --run <id>`.")
+
+	// Table 1: identity, pipeline outcome, and delivery outcome.
+	fmt.Fprintln(w)
+	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "IMPLEMENTATION\tRUNS\tPASSED\tFAILED\tCANCELLED\tACTIVE\tTEST FAILED\tCI READY\tMERGED")
+	for _, stats := range report {
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+			stats.Identity.Label(), stats.Runs,
+			stats.CompletedRuns, stats.FailedRuns, stats.CancelledRuns, stats.ActiveRuns,
+			stats.TestFailedRuns, stats.CIReadyRuns, stats.MergedRuns,
+		)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+
+	// Table 2: review workload, findings, and what the agents cost.
+	fmt.Fprintln(w)
+	tw = tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "IMPLEMENTATION\tREVIEW RNDS\tFIX RNDS\tREPORTED\tFIXED\tINVOCATIONS\tAGENT TIME\tPARKED\tIN TOK\tOUT TOK\tCACHE RD TOK\tWORK (f/l)")
+	for _, stats := range report {
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%d/%d\n",
+			stats.Identity.Label(),
+			stats.ReviewRounds, stats.ReviewFixRounds, stats.ReportedFindings, stats.FixedFindings,
+			stats.Invocations, formatMS(stats.AgentDurationMS), formatMS(stats.ParkedMS),
+			stats.InputTokens, stats.OutputTokens, stats.CacheReadTokens,
+			stats.WorkloadFiles, stats.WorkloadLines,
+		)
+	}
+	return tw.Flush()
 }
 
 // renderAgentPerfReport prints the local performance telemetry: per-purpose
@@ -122,6 +175,9 @@ func renderRunAgentPerf(w io.Writer, database *db.DB, runID string) error {
 	}
 
 	fmt.Fprintf(w, "run %s (%s), parked at gates %s total\n", run.ID, run.Status, formatMS(run.ParkedMS))
+	// The implementation identity belongs beside this run's invocations: it is
+	// what turns per-invocation cost into evidence about who produced the change.
+	fmt.Fprintf(w, "implementation %s (provider/harness/model/effort)%s\n", run.ImplementationIdentity().Label(), reviewerEvidence(run))
 	if len(invocations) == 0 {
 		fmt.Fprintln(w, "no agent invocations recorded for this run")
 		return nil
@@ -163,6 +219,21 @@ func renderRunAgentPerf(w io.Writer, database *db.DB, runID string) error {
 		)
 	}
 	return tw.Flush()
+}
+
+// reviewerEvidence renders the independent reviewer already recorded on the
+// run, so implementation identity and reviewer identity read together. It
+// reuses the existing selected/observed columns rather than restating them.
+func reviewerEvidence(run *db.Run) string {
+	if run.ReviewerProvider == nil {
+		return ""
+	}
+	selected := *run.ReviewerProvider + "/" + orUnknown(deref(run.ReviewerModel))
+	observed := "not yet observed"
+	if run.ObservedReviewerProvider != nil || run.ObservedReviewerModel != nil {
+		observed = "observed " + orUnknown(deref(run.ObservedReviewerProvider)) + "/" + orUnknown(deref(run.ObservedReviewerModel))
+	}
+	return fmt.Sprintf(", reviewer %s (%s)", selected, observed)
 }
 
 func formatMS(ms int64) string {
