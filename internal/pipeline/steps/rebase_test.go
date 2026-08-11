@@ -287,7 +287,9 @@ func TestRebaseStep_FixModeNonConflictFailureReturnsError(t *testing.T) {
 	gitCmd(t, dir, "push", "origin", "main")
 	gitCmd(t, dir, "checkout", "feature")
 
-	// Dirty the working tree so rebase fails without conflict
+	// Dirty the working tree so rebase fails without conflict. Disable
+	// autoStash locally so an ambient user setting cannot mask that trigger.
+	gitCmd(t, dir, "config", "rebase.autoStash", "false")
 	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("dirty\n"), 0o644)
 
 	ag := &mockAgent{name: "test"}
@@ -336,6 +338,9 @@ func TestRebaseStep_NonConflictFailureWithRebaseMetadataReturnsError(t *testing.
 	gitCmd(t, dir, "push", "origin", "main")
 	gitCmd(t, dir, "checkout", "feature")
 
+	// Keep the dirty-tree failure deterministic even when the user's global
+	// Git configuration enables automatic stashing.
+	gitCmd(t, dir, "config", "rebase.autoStash", "false")
 	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("dirty\n"), 0o644)
 	rebaseMergeDir := gitCmd(t, dir, "rev-parse", "--git-path", "rebase-merge")
 	if err := os.MkdirAll(rebaseMergeDir, 0o755); err != nil {
