@@ -95,13 +95,19 @@ type stepView struct {
 
 // runView is a render-ready view of a pipeline run.
 type runView struct {
-	ID          string
-	Branch      string
-	Status      string
-	HeadSHA     string
-	PRURL       string
-	CIReady     bool
-	CIReadyNoCI bool
+	ID                       string
+	Branch                   string
+	Status                   string
+	HeadSHA                  string
+	PRURL                    string
+	CIReady                  bool
+	CIReadyNoCI              bool
+	ImplementationProvider   string
+	ReviewerProvider         string
+	ReviewerModel            string
+	ObservedReviewerProvider string
+	ObservedReviewerModel    string
+	ReviewerObserved         bool
 	// AwaitingAgentSince is the unix-seconds time the run parked at a gate
 	// awaiting the driving agent, or nil when the run is not parked. It powers
 	// the top-level parked signal in the run object.
@@ -119,6 +125,7 @@ func runViewFromIPC(r *ipc.RunInfo) runView {
 		CIReadyNoCI:        r.CIReadyNoCI,
 		AwaitingAgentSince: r.AwaitingAgentSince,
 	}
+	populateIndependentReviewView(&rv, r.ImplementationProvider, r.ReviewerProvider, r.ReviewerModel, r.ObservedReviewerProvider, r.ObservedReviewerModel)
 	if r.PRURL != nil {
 		rv.PRURL = *r.PRURL
 	}
@@ -158,6 +165,7 @@ func runViewFromDB(r *db.Run, steps []*db.StepResult) runView {
 		HeadSHA:            r.HeadSHA,
 		AwaitingAgentSince: r.AwaitingAgentSince,
 	}
+	populateIndependentReviewView(&rv, r.ImplementationProvider, r.ReviewerProvider, r.ReviewerModel, r.ObservedReviewerProvider, r.ObservedReviewerModel)
 	if r.PRURL != nil {
 		rv.PRURL = *r.PRURL
 	}
@@ -185,6 +193,26 @@ func runViewFromDB(r *db.Run, steps []*db.StepResult) runView {
 		rv.Steps = append(rv.Steps, sv)
 	}
 	return rv
+}
+
+func populateIndependentReviewView(rv *runView, implementation, selectedProvider, selectedModel, observedProvider, observedModel *string) {
+	if implementation != nil {
+		rv.ImplementationProvider = *implementation
+	}
+	if selectedProvider != nil {
+		rv.ReviewerProvider = *selectedProvider
+	}
+	if selectedModel != nil {
+		rv.ReviewerModel = *selectedModel
+	}
+	if observedProvider != nil {
+		rv.ObservedReviewerProvider = *observedProvider
+		rv.ReviewerObserved = true
+	}
+	if observedModel != nil {
+		rv.ObservedReviewerModel = *observedModel
+		rv.ReviewerObserved = true
+	}
 }
 
 // awaitingStep returns the step currently blocking on a human decision, if any.
@@ -421,6 +449,29 @@ func runObjectFieldWithKey(key string, rv runView) toon.Field {
 		fields = append(fields, toon.Field{Key: "awaiting_agent", Value: formatParkedFor(*rv.AwaitingAgentSince)})
 	}
 	fields = append(fields, toon.Field{Key: "head", Value: shortSHA(rv.HeadSHA)})
+	if rv.ImplementationProvider != "" {
+		reviewFields := []toon.Field{{Key: "implementation_provider", Value: rv.ImplementationProvider}}
+		if rv.ReviewerProvider != "" {
+			reviewFields = append(reviewFields,
+				toon.Field{Key: "selected_provider", Value: rv.ReviewerProvider},
+				toon.Field{Key: "selected_model", Value: rv.ReviewerModel},
+			)
+		}
+		if rv.ReviewerObserved {
+			observedProvider, observedModel := rv.ObservedReviewerProvider, rv.ObservedReviewerModel
+			if observedProvider == "" {
+				observedProvider = "unknown"
+			}
+			if observedModel == "" {
+				observedModel = "unknown"
+			}
+			reviewFields = append(reviewFields,
+				toon.Field{Key: "observed_provider", Value: observedProvider},
+				toon.Field{Key: "observed_model", Value: observedModel},
+			)
+		}
+		fields = append(fields, toon.Field{Key: "independent_review", Value: toon.NewObject(reviewFields...)})
+	}
 	if rv.PRURL != "" {
 		fields = append(fields, toon.Field{Key: "pr", Value: rv.PRURL})
 	}

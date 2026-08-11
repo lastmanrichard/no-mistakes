@@ -7,8 +7,50 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
+
+type routeCountingAgent struct {
+	name  string
+	calls int
+}
+
+func (a *routeCountingAgent) Name() string { return a.name }
+func (a *routeCountingAgent) Close() error { return nil }
+func (a *routeCountingAgent) Run(context.Context, agent.RunOpts) (*agent.Result, error) {
+	a.calls++
+	return &agent.Result{}, nil
+}
+
+func TestExecutorRoutesOnlyReviewTurnsToIndependentReviewer(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	primary := &routeCountingAgent{name: "primary"}
+	reviewer := &routeCountingAgent{name: "reviewer"}
+	steps := []Step{
+		&adaptiveCallStep{name: types.StepReview, fn: func(sctx *StepContext) (*StepOutcome, error) {
+			if _, err := sctx.Agent.Run(sctx.Ctx, agent.RunOpts{Purpose: "review-fix"}); err != nil {
+				return nil, err
+			}
+			if _, err := sctx.RunReview(agent.RunOpts{Purpose: "review"}); err != nil {
+				return nil, err
+			}
+			return &StepOutcome{}, nil
+		}},
+		&adaptiveCallStep{name: types.StepTest, fn: func(sctx *StepContext) (*StepOutcome, error) {
+			_, err := sctx.Agent.Run(sctx.Ctx, agent.RunOpts{Purpose: "test"})
+			return &StepOutcome{}, err
+		}},
+	}
+	exec := NewExecutor(database, p, nil, primary, steps, nil)
+	exec.SetReviewAgent(reviewer)
+	if err := exec.Execute(context.Background(), run, repo, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if primary.calls != 2 || reviewer.calls != 1 {
+		t.Fatalf("primary/reviewer calls = %d/%d, want 2/1", primary.calls, reviewer.calls)
+	}
+}
 
 func TestExecutor_ContextCancellation(t *testing.T) {
 	database, p, run, repo := setupTest(t)

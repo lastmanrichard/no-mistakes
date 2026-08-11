@@ -159,6 +159,74 @@ func TestPushReceivedSkipStepsConfiguresExecutor(t *testing.T) {
 	}
 }
 
+func TestPushReceivedRejectsUnknownImplementationProvider(t *testing.T) {
+	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step { return nil })
+	_, headSHA := setupTestGitRepo(t, p, d, "unknown-implementation-provider")
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var result ipc.PushReceivedResult
+	err = client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+		Gate:                   p.RepoDir("unknown-implementation-provider"),
+		Ref:                    "refs/heads/main",
+		Old:                    "0000000000000000000000000000000000000000",
+		New:                    headSHA,
+		ImplementationProvider: "gemini",
+	}, &result)
+	if err == nil || !strings.Contains(err.Error(), "unknown implementation provider") {
+		t.Fatalf("push error = %v", err)
+	}
+	runs, getErr := d.GetRunsByRepo("unknown-implementation-provider")
+	if getErr != nil {
+		t.Fatal(getErr)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("invalid provider created %d runs", len(runs))
+	}
+}
+
+func TestPushReceivedIndependentReviewRequestWithSkippedReviewDoesNotSelectOrProbeReviewer(t *testing.T) {
+	review := &mockPassStep{name: types.StepReview}
+	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step { return []pipeline.Step{review} })
+	_, headSHA := setupTestGitRepo(t, p, d, "independent-review-skipped")
+
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var result ipc.PushReceivedResult
+	if err := client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+		Gate:                   p.RepoDir("independent-review-skipped"),
+		Ref:                    "refs/heads/main",
+		Old:                    "0000000000000000000000000000000000000000",
+		New:                    headSHA,
+		SkipSteps:              []types.StepName{types.StepReview},
+		ImplementationProvider: "openai",
+	}, &result); err != nil {
+		t.Fatal(err)
+	}
+	run := waitForRunTerminalState(t, d, result.RunID)
+	if run.Status != types.RunCompleted || run.ImplementationProvider == nil || *run.ImplementationProvider != "openai" {
+		t.Fatalf("run = %#v", run)
+	}
+	if run.ReviewerProvider != nil || run.ReviewerModel != nil || run.ObservedReviewerProvider != nil || run.ObservedReviewerModel != nil {
+		t.Fatalf("skipped review selected or invoked a reviewer: %#v", run)
+	}
+	var snapshot ipc.GetRunResult
+	if err := client.Call(ipc.MethodGetRun, &ipc.GetRunParams{RunID: run.ID}, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Run == nil || snapshot.Run.ImplementationProvider == nil || *snapshot.Run.ImplementationProvider != "openai" {
+		t.Fatalf("IPC run response lost implementation provider: %#v", snapshot.Run)
+	}
+	if review.execCnt.Load() != 0 {
+		t.Fatal("skipped review executed")
+	}
+}
+
 func TestPushReceivedAllowsDifferentBranchRunsConcurrently(t *testing.T) {
 	started := make(chan string, 2)
 	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step {
@@ -388,6 +456,41 @@ func TestRerunSkipStepsConfiguresExecutor(t *testing.T) {
 		if step.StepName == types.StepReview && step.Status != types.StepStatusSkipped {
 			t.Fatalf("review status = %s, want %s", step.Status, types.StepStatusSkipped)
 		}
+	}
+}
+
+func TestRerunInheritsImmutableImplementationProviderAndRejectsConflict(t *testing.T) {
+	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step { return nil })
+	_, headSHA := setupTestGitRepo(t, p, d, "immutable-provider-rerun")
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	var first ipc.PushReceivedResult
+	if err := client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+		Gate: p.RepoDir("immutable-provider-rerun"), Ref: "refs/heads/main",
+		Old: "0000000000000000000000000000000000000000", New: headSHA,
+		ImplementationProvider: "openai",
+	}, &first); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunTerminalState(t, d, first.RunID)
+
+	var inherited ipc.RerunResult
+	if err := client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: "immutable-provider-rerun", Branch: "main"}, &inherited); err != nil {
+		t.Fatal(err)
+	}
+	inheritedRun := waitForRunTerminalState(t, d, inherited.RunID)
+	if inheritedRun.ImplementationProvider == nil || *inheritedRun.ImplementationProvider != "openai" {
+		t.Fatalf("rerun implementation provider = %#v", inheritedRun.ImplementationProvider)
+	}
+
+	var conflict ipc.RerunResult
+	err = client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: "immutable-provider-rerun", Branch: "main", ImplementationProvider: "anthropic"}, &conflict)
+	if err == nil || !strings.Contains(err.Error(), "conflicts with immutable prior-run value") {
+		t.Fatalf("conflicting rerun error = %v", err)
 	}
 }
 

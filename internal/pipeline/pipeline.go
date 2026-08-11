@@ -14,11 +14,14 @@ var ErrFatalGateReconciliation = errors.New("fatal gate reconciliation")
 
 // StepContext provides shared resources to pipeline steps during execution.
 type StepContext struct {
-	Ctx              context.Context
-	Run              *db.Run
-	Repo             *db.Repo
-	WorkDir          string
-	Agent            agent.Agent
+	Ctx     context.Context
+	Run     *db.Run
+	Repo    *db.Repo
+	WorkDir string
+	Agent   agent.Agent
+	// ReviewAgent is non-nil only when this run requires an independently
+	// routed AI reviewer. Fix turns and every non-review duty keep using Agent.
+	ReviewAgent      agent.Agent
 	Config           *config.Config
 	DB               *db.DB
 	Log              func(string) // discrete log line (newline-terminated, user-visible + file)
@@ -63,6 +66,16 @@ func (sctx *StepContext) RunAgentSession(role SessionRole, opts agent.RunOpts) (
 		return sctx.Agent.Run(sctx.Ctx, opts)
 	}
 	return sctx.Sessions.Run(sctx.Ctx, sctx.Agent, role, opts, sctx.Log)
+}
+
+// RunReview executes a session-free AI review turn. Independent-review runs use
+// their dedicated reviewer; ordinary runs preserve the historical run-wide
+// pipeline agent.
+func (sctx *StepContext) RunReview(opts agent.RunOpts) (*agent.Result, error) {
+	if sctx.ReviewAgent != nil {
+		return sctx.ReviewAgent.Run(sctx.Ctx, opts)
+	}
+	return sctx.Agent.Run(sctx.Ctx, opts)
 }
 
 // StepOutcome is the result of executing a pipeline step.

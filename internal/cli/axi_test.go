@@ -112,6 +112,54 @@ func TestWriteRunObjectShape(t *testing.T) {
 	}
 }
 
+func TestRunObjectRendersIndependentReviewEvidence(t *testing.T) {
+	rv := runView{
+		ID: "run-independent", Branch: "feature/x", Status: string(types.RunRunning), HeadSHA: "abcdef1234567890",
+		ImplementationProvider: "openai", ReviewerProvider: "anthropic", ReviewerModel: "opus",
+		ObservedReviewerProvider: "anthropic", ObservedReviewerModel: "claude-opus-5-0", ReviewerObserved: true,
+	}
+	out := axiDoc(runObjectField(rv))
+	for _, want := range []string{"independent_review:", "implementation_provider: openai", "selected_provider: anthropic", "selected_model: opus", "observed_provider: anthropic", "observed_model: claude-opus-5-0"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status missing %q in:\n%s", want, out)
+		}
+	}
+
+	ordinary := axiDoc(runObjectField(runView{ID: "ordinary", Status: string(types.RunRunning)}))
+	if strings.Contains(ordinary, "independent_review") {
+		t.Fatalf("ordinary caller output changed:\n%s", ordinary)
+	}
+}
+
+func TestActiveRunImplementationProviderIsImmutableAcrossReattach(t *testing.T) {
+	openai := "openai"
+	run := &ipc.RunInfo{ImplementationProvider: &openai}
+	if err := validateActiveImplementationProvider(run, "openai"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateActiveImplementationProvider(run, ""); err != nil {
+		t.Fatalf("reattach without repeating immutable input failed: %v", err)
+	}
+	if err := validateActiveImplementationProvider(run, "anthropic"); err == nil {
+		t.Fatal("conflicting active-run implementation provider succeeded")
+	}
+	if err := validateActiveImplementationProvider(&ipc.RunInfo{}, "openai"); err == nil {
+		t.Fatal("ordinary active run was upgraded to independent review")
+	}
+}
+
+func TestAxiRunRejectsUnknownImplementationProviderBeforeOpeningRun(t *testing.T) {
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := runAxiRun(cmd, false, nil, "goal", "gemini"); err == nil {
+		t.Fatal("unknown implementation provider succeeded")
+	}
+	if !strings.Contains(out.String(), "supported provider families are openai and anthropic") {
+		t.Fatalf("error output = %s", out.String())
+	}
+}
+
 func TestRunObjectRendersAwaitingAgent(t *testing.T) {
 	// Pin the clock so the parked duration is deterministic.
 	restore := nowUnix
@@ -496,7 +544,7 @@ func TestConfigErrorForFreshAxiRunAllowsReattach(t *testing.T) {
 }
 
 func TestRerunParamsIncludeSkipSteps(t *testing.T) {
-	params := rerunParams("repo-1", "feature/x", []types.StepName{types.StepReview}, "user goal")
+	params := rerunParams("repo-1", "feature/x", []types.StepName{types.StepReview}, "user goal", "")
 	if params.RepoID != "repo-1" || params.Branch != "feature/x" || params.Intent != "user goal" {
 		t.Fatalf("unexpected rerun params: %#v", params)
 	}
@@ -826,7 +874,7 @@ func TestAxiRunReportsInvalidGlobalConfig(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
 	cmd.SetOut(&out)
-	if err := runAxiRun(cmd, false, nil, "user goal"); err == nil {
+	if err := runAxiRun(cmd, false, nil, "user goal", ""); err == nil {
 		t.Fatalf("axi run should fail on invalid global config:\n%s", out.String())
 	}
 	got := out.String()

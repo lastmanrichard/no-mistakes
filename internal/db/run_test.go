@@ -875,3 +875,53 @@ func TestSetRunCustodyReturnedStampsOnceAndSurvivesStatusUpdates(t *testing.T) {
 		t.Fatalf("custody stamp changed: %#v, want %d", got.CustodyReturnedAt, first)
 	}
 }
+
+func TestRunIndependentReviewIdentityIsImmutableAndInspectable(t *testing.T) {
+	d := openTestDB(t)
+	repo, err := d.InsertRepo("/tmp/independent-run", "https://example.com/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	implementation := "openai"
+	run, err := d.InsertRunWithIntentAndImplementationProvider(repo.ID, "feature", "head", "base", nil, &implementation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SelectRunReviewer(run.ID, "anthropic", "opus"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SelectRunReviewer(run.ID, "openai", "gpt-5.6-sol"); err == nil {
+		t.Fatal("conflicting reviewer selection succeeded")
+	}
+	if err := d.RecordRunReviewerObservation(run.ID, "anthropic", "claude-opus-5-0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordRunReviewerObservation(run.ID, "anthropic", "claude-opus-5-1"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ImplementationProvider == nil || *got.ImplementationProvider != implementation || got.ReviewerProvider == nil || *got.ReviewerProvider != "anthropic" || got.ObservedReviewerModel == nil || *got.ObservedReviewerModel != "claude-opus-5-1" {
+		t.Fatalf("independent review evidence = %#v", got)
+	}
+}
+
+func TestExistingRunCallerHasNoIndependentReviewState(t *testing.T) {
+	d := openTestDB(t)
+	repo, err := d.InsertRepo("/tmp/ordinary-run", "https://example.com/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := d.InsertRun(repo.ID, "feature", "head", "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.ImplementationProvider != nil || run.ReviewerProvider != nil || run.ReviewerModel != nil || run.ObservedReviewerProvider != nil || run.ObservedReviewerModel != nil {
+		t.Fatalf("ordinary run gained independent-review state: %#v", run)
+	}
+	if err := d.SelectRunReviewer(run.ID, "anthropic", "opus"); err == nil {
+		t.Fatal("ordinary run accepted an independent reviewer")
+	}
+}

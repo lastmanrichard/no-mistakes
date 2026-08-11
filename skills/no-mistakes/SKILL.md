@@ -144,6 +144,10 @@ Run the pipeline and decide on its findings as they come up:
    ```sh
    no-mistakes axi run --intent "<what the user set out to accomplish>"
    ```
+   When an orchestrator explicitly requires review by a different provider family,
+   append `--implementation-provider openai` or `--implementation-provider anthropic`
+   with the family that implemented the change. Do not infer or add this flag for
+   ordinary callers; when absent, review keeps its configured agent behavior.
    `axi run` and every `axi respond` block synchronously - the review, test,
    and CI steps can each take **several minutes**, so a single call may not
    return for a while. That is normal; allow a long timeout and do not cancel

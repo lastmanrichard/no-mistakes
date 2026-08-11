@@ -42,12 +42,13 @@ type approvalResponse struct {
 
 // Executor runs pipeline steps sequentially and coordinates approval interactions.
 type Executor struct {
-	db     *db.DB
-	paths  *paths.Paths
-	config *config.Config
-	agent  agent.Agent
-	steps  []Step
-	skips  map[types.StepName]bool
+	db          *db.DB
+	paths       *paths.Paths
+	config      *config.Config
+	agent       agent.Agent
+	reviewAgent agent.Agent
+	steps       []Step
+	skips       map[types.StepName]bool
 
 	onEvent EventFunc
 
@@ -64,6 +65,13 @@ type Executor struct {
 
 	gateReconcileInterval time.Duration
 	gateReconcileTimeout  time.Duration
+}
+
+// SetReviewAgent installs the run's independently routed reviewer. It is used
+// only by explicit AI review turns; review fixers and non-review steps continue
+// using the run-wide pipeline agent.
+func (e *Executor) SetReviewAgent(reviewAgent agent.Agent) {
+	e.reviewAgent = reviewAgent
 }
 
 // SetSkippedSteps configures steps that should be marked skipped without running.
@@ -665,17 +673,24 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 	autoFixAttempts := state.autoFixAttempts
 	roundNum := state.roundNum
 
-	stepAgent := e.agent
-	if stepAgent != nil {
+	decorateStepAgent := func(stepAgent agent.Agent) agent.Agent {
+		if stepAgent == nil {
+			return nil
+		}
 		stepAgent = &gateStepBoundaryAgent{inner: stepAgent, phase: stepName}
 		stepAgent = &lifecycleAgent{inner: stepAgent, onLifecycle: onAgentLifecycle}
-		stepAgent = &perfRecordingAgent{
+		return &perfRecordingAgent{
 			inner:    stepAgent,
 			db:       e.db,
 			runID:    run.ID,
 			stepName: stepName,
 			round:    func() int { return roundNum + 1 },
 		}
+	}
+	stepAgent := decorateStepAgent(e.agent)
+	var reviewAgent agent.Agent
+	if stepName == types.StepReview {
+		reviewAgent = decorateStepAgent(e.reviewAgent)
 	}
 	ciReady := run.CIReadyAt != nil
 	ciReadyNoCI := run.CIReadyNoCI
@@ -694,6 +709,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		Repo:             repo,
 		WorkDir:          workDir,
 		Agent:            stepAgent,
+		ReviewAgent:      reviewAgent,
 		Config:           e.config,
 		DB:               e.db,
 		StepResultID:     sr.ID,

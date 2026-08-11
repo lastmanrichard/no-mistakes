@@ -160,7 +160,7 @@ The agent must not use `no-mistakes axi run` to refresh a still-active PR: after
 In task-first mode, if the repo is on the default branch, the skill tells the agent to create a feature branch before committing because the gate validates committed history on a non-default branch.
 The agent should inspect `git status` before changing or committing anything, preserve unrelated pre-existing uncommitted changes, and commit only the changes that belong to the user's task.
 
-Agents can also call `no-mistakes axi` directly:
+Agents can also call `no-mistakes axi` directly. A supervisor that requires opposite-provider review supplies the implementation family through the [`axi run --implementation-provider` contract](/no-mistakes/reference/cli/#no-mistakes-axi-run).
 
 ```sh
 no-mistakes axi run --intent "the user's goal"
