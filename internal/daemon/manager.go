@@ -86,13 +86,14 @@ func NewRunManager(database *db.DB, p *paths.Paths, stepFactory StepFactory) *Ru
 }
 
 type recoveredRunPlan struct {
-	run     *db.Run
-	repo    *db.Repo
-	workDir string
-	gateDir string
-	cfg     *config.Config
-	agent   agent.Agent
-	steps   []pipeline.Step
+	run         *db.Run
+	repo        *db.Repo
+	workDir     string
+	gateDir     string
+	cfg         *config.Config
+	agent       agent.Agent
+	reviewAgent agent.Agent
+	steps       []pipeline.Step
 }
 
 func (m *RunManager) recoverableParkedRuns(ctx context.Context) []recoveredRunPlan {
@@ -167,14 +168,20 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 			return nil, err
 		}
 	}
+	reviewAgent, err := newIndependentReviewAgent(m.db, run, cfg)
+	if err != nil {
+		_ = ag.Close()
+		return nil, err
+	}
 	return &recoveredRunPlan{
-		run:     run,
-		repo:    repo,
-		workDir: workDir,
-		gateDir: gateDir,
-		cfg:     cfg,
-		agent:   ag,
-		steps:   execSteps,
+		run:         run,
+		repo:        repo,
+		workDir:     workDir,
+		gateDir:     gateDir,
+		cfg:         cfg,
+		agent:       ag,
+		reviewAgent: reviewAgent,
+		steps:       execSteps,
 	}, nil
 }
 
@@ -295,10 +302,14 @@ func (m *RunManager) resumeRecoveredRuns(plans []recoveredRunPlan) {
 func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 	if m.shuttingDown.Load() {
 		_ = plan.agent.Close()
+		if plan.reviewAgent != nil {
+			_ = plan.reviewAgent.Close()
+		}
 		return
 	}
 	runCtx, cancel := context.WithCancelCause(context.Background())
 	executor := pipeline.NewExecutor(m.db, m.paths, plan.cfg, plan.agent, plan.steps, m.broadcast)
+	executor.SetReviewAgent(plan.reviewAgent)
 	done := make(chan struct{})
 	m.mu.Lock()
 	m.executors[plan.run.ID] = executor
@@ -322,6 +333,9 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 			}
 			cancel(nil)
 			_ = plan.agent.Close()
+			if plan.reviewAgent != nil {
+				_ = plan.reviewAgent.Close()
+			}
 			m.closeSubscribers(plan.run.ID)
 			if err := git.WorktreeRemove(context.Background(), plan.gateDir, plan.workDir); err != nil {
 				slog.Warn("failed to remove recovered worktree", "path", plan.workDir, "error", err)
@@ -617,13 +631,13 @@ func (m *RunManager) HandlePushReceived(ctx context.Context, params *ipc.PushRec
 	}
 
 	branch := branchFromRef(params.Ref)
-	return m.startRun(ctx, repo, branch, params.New, params.Old, "push", params.SkipSteps, params.Intent)
+	return m.startRun(ctx, repo, branch, params.New, params.Old, "push", params.SkipSteps, params.Intent, params.ImplementationProvider)
 }
 
 // HandleRerun creates a new run for the latest gate head on a branch. An
 // explicit intent overrides the selected run. Otherwise an authoritative
 // intent is inherited byte-for-byte; runs without one infer intent afresh.
-func (m *RunManager) HandleRerun(ctx context.Context, repoID, branch, previousRunID string, skipSteps []types.StepName, intent string) (string, error) {
+func (m *RunManager) HandleRerun(ctx context.Context, repoID, branch, previousRunID string, skipSteps []types.StepName, intent, implementationProvider string) (string, error) {
 	repo, err := m.db.GetRepo(repoID)
 	if err != nil {
 		return "", fmt.Errorf("get repo: %w", err)
@@ -689,7 +703,15 @@ func (m *RunManager) HandleRerun(ctx context.Context, repoID, branch, previousRu
 		}
 	}
 
-	return m.startRunWithIntentSource(ctx, repo, branch, headSHA, baseSHA, "rerun", skipSteps, intent, intentSource)
+	implementationProvider = strings.TrimSpace(implementationProvider)
+	if selectedRun.ImplementationProvider != nil {
+		if implementationProvider != "" && implementationProvider != *selectedRun.ImplementationProvider {
+			return "", fmt.Errorf("implementation provider %q conflicts with immutable prior-run value %q; retry with the original provider", implementationProvider, *selectedRun.ImplementationProvider)
+		}
+		implementationProvider = *selectedRun.ImplementationProvider
+	}
+
+	return m.startRunWithIntentSource(ctx, repo, branch, headSHA, baseSHA, "rerun", skipSteps, intent, intentSource, implementationProvider)
 }
 
 // fetchRunDefaultBranch fetches the trusted branch from the refreshed
@@ -709,14 +731,14 @@ func fetchRunDefaultBranch(ctx context.Context, workDir string, repo *db.Repo) e
 // startRun creates a run, sets up a worktree, and launches pipeline execution.
 // A non-empty intent is stamped onto the run as agent-supplied, so the intent
 // step uses it instead of inferring from transcripts.
-func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent string) (string, error) {
-	return m.startRunWithIntentSource(ctx, repo, branch, headSHA, baseSHA, trigger, skipSteps, intent, db.RunIntentSourceAgent)
+func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, implementationProvider string) (string, error) {
+	return m.startRunWithIntentSource(ctx, repo, branch, headSHA, baseSHA, trigger, skipSteps, intent, db.RunIntentSourceAgent, implementationProvider)
 }
 
 // startRunWithIntentSource is the common run-creation path. source is empty
 // when no intent is supplied, RunIntentSourceAgent for a new explicit
 // override, and RunIntentSourceRerun for inherited explicit intent.
-func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, source string) (string, error) {
+func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, source, implementationProvider string) (string, error) {
 	branchRole := telemetryBranchRole(branch, repo.DefaultBranch)
 	trackStartFailure := func(stage string) {
 		telemetry.Track("run", telemetry.Fields{
@@ -730,6 +752,20 @@ func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo
 	if m.shuttingDown.Load() {
 		trackStartFailure("daemon_shutdown")
 		return "", fmt.Errorf("daemon is shutting down")
+	}
+
+	// Validate caller-owned immutable provenance before cancelling an active run
+	// or refreshing repository state. A malformed request must be side-effect
+	// free rather than superseding valid in-flight work.
+	var storedImplementationProvider *string
+	if strings.TrimSpace(implementationProvider) != "" {
+		provider, providerErr := agent.ParseProviderFamily(implementationProvider)
+		if providerErr != nil {
+			trackStartFailure("implementation_provider")
+			return "", providerErr
+		}
+		canonical := string(provider)
+		storedImplementationProvider = &canonical
 	}
 
 	// Serialize per repo+branch to prevent two concurrent pushes from both
@@ -766,7 +802,7 @@ func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo
 		runIntent = &db.RunIntent{Summary: storedIntent, Source: source, Score: 1}
 	}
 
-	run, err := m.db.InsertRunWithIntent(repo.ID, branch, headSHA, baseSHA, runIntent)
+	run, err := m.db.InsertRunWithIntentAndImplementationProvider(repo.ID, branch, headSHA, baseSHA, runIntent, storedImplementationProvider)
 	if err != nil {
 		trackStartFailure("create_run")
 		return "", fmt.Errorf("create run: %w", err)
@@ -908,6 +944,14 @@ func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo
 		}
 	}
 
+	reviewAg, err := newIndependentReviewAgent(m.db, run, cfg)
+	if err != nil {
+		_ = ag.Close()
+		m.db.UpdateRunError(run.ID, err.Error())
+		trackStartFailure("resolve_independent_reviewer")
+		return "", err
+	}
+
 	execSteps := m.steps()
 	telemetry.Track("run", telemetry.Fields{
 		"action":      "started",
@@ -921,6 +965,7 @@ func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo
 	// Create executor with event broadcast.
 	runCtx, cancel := context.WithCancelCause(context.Background())
 	executor := pipeline.NewExecutor(m.db, m.paths, cfg, ag, execSteps, m.broadcast)
+	executor.SetReviewAgent(reviewAg)
 	executor.SetSkippedSteps(skipSteps)
 
 	// Track executor.
@@ -967,6 +1012,9 @@ func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo
 			}
 			cancel(nil)
 			ag.Close()
+			if reviewAg != nil {
+				_ = reviewAg.Close()
+			}
 			// Close subscriber channels for this run.
 			m.closeSubscribers(run.ID)
 			m.sweepRunWorktreeProcesses(wtDir)

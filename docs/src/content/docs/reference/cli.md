@@ -87,6 +87,7 @@ An active run on another branch does not block starting validation for the curre
 ```sh
 no-mistakes axi run --intent "the user's goal"
 no-mistakes axi run --intent "the user's goal" --skip test,lint
+no-mistakes axi run --intent "the user's goal" --implementation-provider openai
 no-mistakes axi run --intent "the user's goal" --yes
 ```
 
@@ -95,12 +96,15 @@ no-mistakes axi run --intent "the user's goal" --yes
 | `--intent`    | `string` | (none)  | What the user set out to accomplish; required to start a new run |
 | `-y`, `--yes` | `bool`   | `false` | Auto-resolve every gate until a decision point or outcome        |
 | `--skip`      | `string` | (none)  | Comma-separated pipeline steps to skip                           |
+| `--implementation-provider` | `string` | (none) | Implementation provider family (`openai` or `anthropic`); require opposite-family AI review |
 
 `--intent` is not a description of the diff.
 It is the user's goal or request, and no-mistakes uses it verbatim instead of transcript inference.
 Err on the side of completeness: include the goal, important decisions and tradeoffs, constraints or approaches ruled in or out, and explicit requests that might otherwise look surprising in the diff.
 When starting a new run, `axi run` refuses the default branch and uncommitted working trees with actionable errors instead of auto-branching or auto-committing.
 Reattaching to an in-flight run does not require `--intent`.
+`--implementation-provider` is optional and preserves existing behavior when absent. When present on a new run, it is immutable provenance and requests independent review: OpenAI implementation selects the supported Claude reviewer with the current `opus` model, while Anthropic implementation selects the supported Codex reviewer with `gpt-5.6-sol`. Only session-free AI review turns use that reviewer; review fixes and all other steps retain the configured pipeline agent. An unknown provider, a conflicting value on reattach or rerun, an unavailable or unauthenticated opposite-provider CLI, or reported provider/model evidence that does not match the catalog selection fails closed. Skipping Review, or a Review pass with no reviewable paths, does not probe or select a reviewer.
+The run object exposes `independent_review.implementation_provider`, then selected and observed provider/model evidence once available; `axi status`, run responses, reattachment, and inherited reruns read the same persisted state. No credentials or auth-command output are stored or rendered.
 Reattachment accepts either the run's immutable submitted head or its current pipeline head, so pipeline-created fix commits do not detach an unchanged submitting worktree.
 When neither identity matches, `axi run` keeps the fresh-run path but refuses a gate push while `branch_sync` says the pipeline still owns the branch.
 That refusal returns the complete structured state and its `continue_active_run` or `recover_custody` next action instead of a raw Git non-fast-forward.

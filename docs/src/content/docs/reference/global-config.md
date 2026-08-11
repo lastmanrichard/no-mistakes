@@ -145,6 +145,8 @@ ACP agents and aliases use `acpx_path` for the bridge; use `acp_registry_overrid
 
 Default native binary names when no override is set:
 
+An independent review requested through [`axi run --implementation-provider`](/no-mistakes/reference/cli/#no-mistakes-axi-run) also resolves its catalog-selected `claude` or `codex` reviewer through these path overrides, even when that reviewer is not the run-wide `agent`.
+
 | Agent      | Binary     |
 | ---------- | ---------- |
 | `claude`   | `claude`   |
@@ -165,7 +167,7 @@ Use this to set model selection, service tier, reasoning effort, permission mode
 | Keys    | `claude`, `codex`, `rovodev`, `opencode`, `pi`, `copilot` |
 | Default | Empty (no extra flags)                                    |
 
-User-supplied flags are normally inserted ahead of no-mistakes' managed flags, so your choices usually take precedence. Security suppression selected by trusted [`disable_project_settings`](/no-mistakes/reference/repo-config/#disable_project_settings) may be placed first while preserving a compatible operator pin. A few flags are reserved because no-mistakes depends on them to communicate with the agent - setting any of these returns a config error on load:
+User-supplied flags are normally inserted ahead of no-mistakes' managed flags, so your choices usually take precedence. The exception is an independently routed reviewer: its catalog-owned model selection is immutable, so model and fallback-model overrides are removed for that review invocation while unrelated tuning remains. Security suppression selected by trusted [`disable_project_settings`](/no-mistakes/reference/repo-config/#disable_project_settings) may be placed first while preserving a compatible operator pin. A few flags are reserved because no-mistakes depends on them to communicate with the agent - setting any of these returns a config error on load:
 
 | Agent      | Reserved flags                                                                                              |
 | ---------- | ----------------------------------------------------------------------------------------------------------- |

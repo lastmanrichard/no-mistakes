@@ -106,6 +106,10 @@ func newDaemonNotifyPushCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			implementationProvider, err := parseImplementationProviderPushOptions(pushOptions)
+			if err != nil {
+				return err
+			}
 			gatePath, err := normalizeNotifyGatePath(gate)
 			if err != nil {
 				return err
@@ -124,12 +128,13 @@ func newDaemonNotifyPushCmd() *cobra.Command {
 
 			var result ipc.PushReceivedResult
 			return client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
-				Gate:      gatePath,
-				Ref:       ref,
-				Old:       oldSHA,
-				New:       newSHA,
-				SkipSteps: skipSteps,
-				Intent:    intent,
+				Gate:                   gatePath,
+				Ref:                    ref,
+				Old:                    oldSHA,
+				New:                    newSHA,
+				SkipSteps:              skipSteps,
+				Intent:                 intent,
+				ImplementationProvider: implementationProvider,
 			}, &result)
 		},
 	}
@@ -219,6 +224,31 @@ func parseIntentPushOptions(options []string) (string, error) {
 		intent = string(decoded)
 	}
 	return intent, nil
+}
+
+const implementationProviderPushOptionPrefix = "no-mistakes.implementation-provider="
+
+func formatImplementationProviderPushOption(provider string) string {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return ""
+	}
+	return implementationProviderPushOptionPrefix + provider
+}
+
+func parseImplementationProviderPushOptions(options []string) (string, error) {
+	provider := ""
+	for _, option := range options {
+		value, ok := strings.CutPrefix(option, implementationProviderPushOptionPrefix)
+		if !ok {
+			continue
+		}
+		if provider != "" && provider != value {
+			return "", fmt.Errorf("conflicting implementation-provider push options")
+		}
+		provider = value
+	}
+	return provider, nil
 }
 
 func formatSkipPushOptions(steps []types.StepName) []string {

@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS runs (
     no_mistakes_version     TEXT,
     no_mistakes_build_sha   TEXT,
     review_approved_head_sha TEXT,
+    implementation_provider TEXT,
+    reviewer_provider       TEXT,
+    reviewer_model          TEXT,
+    observed_reviewer_provider TEXT,
+    observed_reviewer_model TEXT,
     status                  TEXT NOT NULL DEFAULT 'pending',
     pr_url                  TEXT,
     pr_state                TEXT,
@@ -171,6 +176,14 @@ var migrationStatements = []string{
 	// Review authority is nullable and never backfilled. A historical mutable
 	// head_sha cannot prove which exact commit a completed review approved.
 	`ALTER TABLE runs ADD COLUMN review_approved_head_sha TEXT`,
+	// Independent-review identity is run-owned and nullable for compatibility.
+	// No migration backfills an implementation provider from an agent name or
+	// transcript because neither proves who implemented the submitted change.
+	`ALTER TABLE runs ADD COLUMN implementation_provider TEXT`,
+	`ALTER TABLE runs ADD COLUMN reviewer_provider TEXT`,
+	`ALTER TABLE runs ADD COLUMN reviewer_model TEXT`,
+	`ALTER TABLE runs ADD COLUMN observed_reviewer_provider TEXT`,
+	`ALTER TABLE runs ADD COLUMN observed_reviewer_model TEXT`,
 	`ALTER TABLE runs ADD COLUMN last_pushed_sha TEXT`,
 	`ALTER TABLE runs ADD COLUMN push_target_kind TEXT`,
 	`ALTER TABLE runs ADD COLUMN push_target_fingerprint TEXT`,

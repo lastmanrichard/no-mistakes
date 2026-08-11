@@ -94,6 +94,20 @@ func TestIntentPushOptionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestImplementationProviderPushOptionRoundTrip(t *testing.T) {
+	option := formatImplementationProviderPushOption("openai")
+	got, err := parseImplementationProviderPushOptions([]string{"no-mistakes.skip=test", option})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "openai" {
+		t.Fatalf("implementation provider = %q, want openai", got)
+	}
+	if _, err := parseImplementationProviderPushOptions([]string{formatImplementationProviderPushOption("openai"), formatImplementationProviderPushOption("anthropic")}); err == nil {
+		t.Fatal("conflicting implementation providers succeeded")
+	}
+}
+
 func TestFormatIntentPushOptionEmpty(t *testing.T) {
 	if got := formatIntentPushOption("   "); got != "" {
 		t.Fatalf("formatIntentPushOption(blank) = %q, want empty", got)

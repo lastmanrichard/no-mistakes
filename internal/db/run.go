@@ -25,21 +25,28 @@ type Run struct {
 	// ReviewApprovedHeadSHA is the exact commit approved by the last
 	// successfully completed full review. It is nil for legacy runs and until
 	// review completes; mutable run/worktree heads never infer this authority.
-	ReviewApprovedHeadSHA  *string
-	Status                 types.RunStatus
-	PRURL                  *string
-	PRState                *string
-	PRStateObservedAt      *int64
-	CIReadyAt              *int64
-	CIReadyNoCI            bool
-	LastPushedSHA          *string
-	PushTargetKind         *string
-	PushTargetFingerprint  *string
-	PushRef                *string
-	LastPushedAt           *int64
-	PushGeneration         *int64
-	PushActive             bool
-	TerminalHeadVerifiedAt *int64
+	ReviewApprovedHeadSHA *string
+	// ImplementationProvider is immutable caller-supplied provenance. When set,
+	// review routing must use an independently selected provider family.
+	ImplementationProvider   *string
+	ReviewerProvider         *string
+	ReviewerModel            *string
+	ObservedReviewerProvider *string
+	ObservedReviewerModel    *string
+	Status                   types.RunStatus
+	PRURL                    *string
+	PRState                  *string
+	PRStateObservedAt        *int64
+	CIReadyAt                *int64
+	CIReadyNoCI              bool
+	LastPushedSHA            *string
+	PushTargetKind           *string
+	PushTargetFingerprint    *string
+	PushRef                  *string
+	LastPushedAt             *int64
+	PushGeneration           *int64
+	PushActive               bool
+	TerminalHeadVerifiedAt   *int64
 	// CustodyReturnedAt is non-nil once a guarded branch-sync recovery
 	// explicitly ended this run's ownership of an unpublished pipeline head
 	// (terminal run whose head was never successfully pushed, or moved after
@@ -66,13 +73,14 @@ type Run struct {
 	UpdatedAt       int64
 }
 
-const runColumns = `id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, review_approved_head_sha, status, pr_url, pr_state, pr_state_observed_at, ci_ready_at, COALESCE(ci_ready_no_ci, 0), last_pushed_sha, push_target_kind, push_target_fingerprint, push_ref, last_pushed_at, push_generation, COALESCE(push_active, 0), terminal_head_verified_at, custody_returned_at, error, awaiting_agent_since, COALESCE(parked_ms, 0), intent, intent_source, intent_session_id, intent_score, created_at, updated_at`
+const runColumns = `id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, review_approved_head_sha, implementation_provider, reviewer_provider, reviewer_model, observed_reviewer_provider, observed_reviewer_model, status, pr_url, pr_state, pr_state_observed_at, ci_ready_at, COALESCE(ci_ready_no_ci, 0), last_pushed_sha, push_target_kind, push_target_fingerprint, push_ref, last_pushed_at, push_generation, COALESCE(push_active, 0), terminal_head_verified_at, custody_returned_at, error, awaiting_agent_since, COALESCE(parked_ms, 0), intent, intent_source, intent_session_id, intent_score, created_at, updated_at`
 
 func scanRun(row interface {
 	Scan(...any) error
 }, r *Run) error {
 	return row.Scan(
-		&r.ID, &r.RepoID, &r.Branch, &r.HeadSHA, &r.BaseSHA, &r.SubmittedHeadSHA, &r.NoMistakesVersion, &r.NoMistakesBuildSHA, &r.ReviewApprovedHeadSHA, &r.Status,
+		&r.ID, &r.RepoID, &r.Branch, &r.HeadSHA, &r.BaseSHA, &r.SubmittedHeadSHA, &r.NoMistakesVersion, &r.NoMistakesBuildSHA, &r.ReviewApprovedHeadSHA,
+		&r.ImplementationProvider, &r.ReviewerProvider, &r.ReviewerModel, &r.ObservedReviewerProvider, &r.ObservedReviewerModel, &r.Status,
 		&r.PRURL, &r.PRState, &r.PRStateObservedAt, &r.CIReadyAt, &r.CIReadyNoCI,
 		&r.LastPushedSHA, &r.PushTargetKind, &r.PushTargetFingerprint, &r.PushRef,
 		&r.LastPushedAt, &r.PushGeneration, &r.PushActive, &r.TerminalHeadVerifiedAt,
@@ -88,21 +96,29 @@ func (d *DB) InsertRun(repoID, branch, headSHA, baseSHA string) (*Run, error) {
 }
 
 func (d *DB) InsertRunWithIntent(repoID, branch, headSHA, baseSHA string, intent *RunIntent) (*Run, error) {
+	return d.InsertRunWithIntentAndImplementationProvider(repoID, branch, headSHA, baseSHA, intent, nil)
+}
+
+// InsertRunWithIntentAndImplementationProvider creates a run with immutable,
+// structured implementation provenance. Existing insertion paths delegate with
+// nil and retain their historical behavior.
+func (d *DB) InsertRunWithIntentAndImplementationProvider(repoID, branch, headSHA, baseSHA string, intent *RunIntent, implementationProvider *string) (*Run, error) {
 	ts := now()
 	version := buildinfo.CurrentVersion()
 	buildSHA := buildinfo.Commit
 	r := &Run{
-		ID:                 newID(),
-		RepoID:             repoID,
-		Branch:             branch,
-		HeadSHA:            headSHA,
-		BaseSHA:            baseSHA,
-		SubmittedHeadSHA:   &headSHA,
-		NoMistakesVersion:  &version,
-		NoMistakesBuildSHA: &buildSHA,
-		Status:             types.RunPending,
-		CreatedAt:          ts,
-		UpdatedAt:          ts,
+		ID:                     newID(),
+		RepoID:                 repoID,
+		Branch:                 branch,
+		HeadSHA:                headSHA,
+		BaseSHA:                baseSHA,
+		SubmittedHeadSHA:       &headSHA,
+		NoMistakesVersion:      &version,
+		NoMistakesBuildSHA:     &buildSHA,
+		ImplementationProvider: implementationProvider,
+		Status:                 types.RunPending,
+		CreatedAt:              ts,
+		UpdatedAt:              ts,
 	}
 	if intent != nil {
 		r.Intent = &intent.Summary
@@ -111,8 +127,8 @@ func (d *DB) InsertRunWithIntent(repoID, branch, headSHA, baseSHA string, intent
 		r.IntentScore = &intent.Score
 	}
 	_, err := d.sql.Exec(
-		`INSERT INTO runs (id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, status, pr_state, intent, intent_source, intent_session_id, intent_score, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.RepoID, r.Branch, r.HeadSHA, r.BaseSHA, headSHA, r.NoMistakesVersion, r.NoMistakesBuildSHA, r.Status, r.Intent, r.IntentSource, r.IntentSessionID, r.IntentScore, r.CreatedAt, r.UpdatedAt,
+		`INSERT INTO runs (id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, implementation_provider, status, pr_state, intent, intent_source, intent_session_id, intent_score, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.RepoID, r.Branch, r.HeadSHA, r.BaseSHA, headSHA, r.NoMistakesVersion, r.NoMistakesBuildSHA, r.ImplementationProvider, r.Status, r.Intent, r.IntentSource, r.IntentSessionID, r.IntentScore, r.CreatedAt, r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert run: %w", err)
@@ -447,6 +463,49 @@ func (d *DB) UpdateRunReviewApprovedHeadSHA(id, headSHA string) error {
 	_, err := d.sql.Exec(`UPDATE runs SET review_approved_head_sha = ?, updated_at = ? WHERE id = ?`, headSHA, now(), id)
 	if err != nil {
 		return fmt.Errorf("update run review-approved head sha: %w", err)
+	}
+	return nil
+}
+
+// SelectRunReviewer immutably records the reviewer chosen for an independent
+// review. Retrying the same selection is idempotent; a different selection or
+// a run without implementation provenance fails closed.
+func (d *DB) SelectRunReviewer(id, provider, model string) error {
+	result, err := d.sql.Exec(`UPDATE runs SET reviewer_provider = ?, reviewer_model = ?, updated_at = ? WHERE id = ? AND implementation_provider IS NOT NULL AND reviewer_provider IS NULL AND reviewer_model IS NULL`, provider, model, now(), id)
+	if err != nil {
+		return fmt.Errorf("select run reviewer: %w", err)
+	}
+	if changed, _ := result.RowsAffected(); changed == 1 {
+		return nil
+	}
+	run, err := d.GetRun(id)
+	if err != nil {
+		return err
+	}
+	if run == nil {
+		return fmt.Errorf("select run reviewer: run %s not found", id)
+	}
+	if run.ImplementationProvider == nil {
+		return fmt.Errorf("select run reviewer: run %s did not request independent review", id)
+	}
+	if run.ReviewerProvider == nil || run.ReviewerModel == nil || *run.ReviewerProvider != provider || *run.ReviewerModel != model {
+		return fmt.Errorf("independent reviewer selection conflicts with immutable run state")
+	}
+	return nil
+}
+
+// RecordRunReviewerObservation stores the provider/model actually reported by
+// the latest review invocation. It records mismatched evidence too, allowing
+// status to explain why enforcement rejected the run. Selection remains
+// immutable; the observation advances because a full rereview is a new call
+// and a provider may report a more specific version of the same catalog-selected model.
+func (d *DB) RecordRunReviewerObservation(id, provider, model string) error {
+	result, err := d.sql.Exec(`UPDATE runs SET observed_reviewer_provider = ?, observed_reviewer_model = ?, updated_at = ? WHERE id = ? AND reviewer_provider IS NOT NULL`, provider, model, now(), id)
+	if err != nil {
+		return fmt.Errorf("record run reviewer observation: %w", err)
+	}
+	if changed, _ := result.RowsAffected(); changed != 1 {
+		return fmt.Errorf("record run reviewer observation: run %s has no selected reviewer", id)
 	}
 	return nil
 }

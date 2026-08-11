@@ -155,6 +155,10 @@ Safest local verification sequence after non-trivial changes:
 - `codex exec resume` has a narrower flag surface than `codex exec`, so an unsupported override fails the resume and falls back; the e2e fakeagent must keep parsing both codex argv shapes (`extractCodexPrompt`).
 - Regressions: `internal/pipeline/sessions_test.go`, `internal/pipeline/steps/review_session_test.go` (incl. `TestReviewLoop_RereviewNeverResumesTheSessionThatPrescribedItsFixes`), `TestReviewStep_RereviewTreatsFixRoundsAsPipelineAuthoredCode`, `internal/agent/session_test.go`.
 
+**Fork-Only Opposite-Provider Review**
+
+- `axi run --implementation-provider openai|anthropic` is immutable per-run provenance and requests independent review. `internal/agent/catalog.go` is the single provider/model/auth catalog; only session-free review turns use the lazy opposite-family reviewer, while review fixes and every non-review duty keep the configured run-wide agent. Selection plus actual observation are persisted on `runs` and a mismatch fails closed. Skipped/no-change review paths never probe the reviewer. This capability is for `lastmanrichard/no-mistakes`; do not submit it upstream.
+
 **Review Fixer Verification Discipline (`internal/pipeline/steps/review.go`)**
 
 - The review-fix prompt requires all fixes before one focused verification limited to the changed area and forbids the whole repository test/lint suite during the fix round.
