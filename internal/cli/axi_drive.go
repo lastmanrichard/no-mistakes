@@ -84,7 +84,9 @@ func newAxiRunCmd() *cobra.Command {
 			"record optional immutable provenance about how the change was produced. They\n" +
 			"are passive: they change no reviewer, agent, or gate, and exist so local\n" +
 			"statistics can compare implementation identities. Each is a short identifier\n" +
-			"(letters, digits and . _ - +); never pass prompts, paths, or secrets.\n\n" +
+			"(letters, digits and . _ - +), so free text, paths and URLs cannot be stored;\n" +
+			"known API-token formats are refused too, but that backstop is not a secret\n" +
+			"filter, so declare only what you would put in a commit message.\n\n" +
 			"The calling agent drives AXI approval gates but does not become the pipeline\n" +
 			"agent. The daemon requires a supported native agent binary, the `agent: cursor`\n" +
 			"ACP alias, or an explicit `acp:<target>` through `acpx`, and fails before the\n" +

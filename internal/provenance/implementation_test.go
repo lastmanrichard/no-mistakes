@@ -26,10 +26,10 @@ func TestNewTreatsAbsentDescriptorsAsUndeclared(t *testing.T) {
 	}
 }
 
-// Provenance must stay bounded, low-cardinality metadata. Each rejected value
-// below is a way the field could otherwise become a free-text logging channel
-// or carry something that must never be stored.
-func TestNewRefusesUnboundedOrSecretBearingValues(t *testing.T) {
+// These shapes need characters the grammar has no room for, so the grammar
+// alone makes them unrepresentable - this is the part of the contract that is
+// a guarantee rather than a best-effort check.
+func TestGrammarMakesPathsURLsAndFreeTextUnrepresentable(t *testing.T) {
 	cases := map[string]string{
 		"filesystem path":     "/users/someone/.config/keys",
 		"windows path":        `c:\users\someone`,
@@ -54,6 +54,83 @@ func TestNewRefusesUnboundedOrSecretBearingValues(t *testing.T) {
 				t.Fatalf("effort %q was accepted as provenance", value)
 			}
 		})
+	}
+}
+
+// Known token formats fit the descriptor grammar, so the grammar alone cannot
+// stop them. These are refused by their published prefixes.
+//
+// Each fixture is assembled at run time from its prefix and filler rather than
+// written as one literal. These are the real published formats, so a contiguous
+// literal trips credential scanners (GitHub push protection rejected the first
+// draft of this test over its Stripe-shaped fixture) - which is itself the
+// point: these prefixes identify genuine credentials, and a test fixture should
+// not have to look like one to prove they are refused.
+func TestNewRefusesKnownCredentialTokenFormats(t *testing.T) {
+	filler := "abcdefghijklmnopqrstuvwxyz0123456789"
+	tokens := map[string]string{
+		"github pat":       "ghp_" + filler,
+		"github fine pat":  "github_pat_" + filler,
+		"gitlab pat":       "glpat-" + filler[:20],
+		"openai key":       "sk-" + filler,
+		"anthropic key":    "sk-" + "ant-api03-" + filler[:16],
+		"stripe live key":  "sk_" + "live_" + filler[:24],
+		"slack bot token":  "xoxb-" + filler[:12] + "-" + filler[:12],
+		"npm token":        "npm_" + filler,
+		"digitalocean pat": "dop_" + "v1_" + filler[:26],
+		"shopify token":    "shpat_" + filler[:28],
+		"huggingface":      "hf_" + filler[:28],
+		"aws access key":   "AKIA" + filler[:16],
+		"google api key":   "AIza" + filler[:35],
+		"jwt":              "eyJ" + filler[:33],
+	}
+	for name, token := range tokens {
+		t.Run(name, func(t *testing.T) {
+			for field, build := range map[string]func(string) (Implementation, error){
+				"harness": func(v string) (Implementation, error) { return New(v, "", "") },
+				"model":   func(v string) (Implementation, error) { return New("", v, "") },
+				"effort":  func(v string) (Implementation, error) { return New("", "", v) },
+			} {
+				got, err := build(token)
+				if err == nil {
+					t.Fatalf("%s accepted credential-shaped value as %#v", field, got)
+				}
+				// Rejecting is only half the job: echoing the value back into a
+				// terminal, log, or agent transcript would leak what we refused
+				// to store.
+				if strings.Contains(err.Error(), token) || strings.Contains(strings.ToLower(err.Error()), strings.ToLower(token)) {
+					t.Fatalf("%s rejection echoed the credential: %v", field, err)
+				}
+			}
+		})
+	}
+}
+
+// The denylist is a backstop, not a secret detector. This pins the honest
+// contract so nobody later reads the prefix list as a completeness guarantee:
+// an unrecognized alphanumeric string is accepted, which is exactly why the
+// documented promise is "bounded descriptor", not "no secrets".
+func TestNewCannotDetectAnArbitraryAlphanumericSecret(t *testing.T) {
+	got, err := New("", "z9x8c7v6b5n4m3q2w1e0", "")
+	if err != nil {
+		t.Fatalf("an ordinary short identifier was refused: %v", err)
+	}
+	if got.Model != "z9x8c7v6b5n4m3q2w1e0" {
+		t.Fatalf("model = %q", got.Model)
+	}
+}
+
+// The denylist must not cost real descriptors. These are the values this
+// feature exists to record.
+func TestNewAcceptsTheDescriptorsThisFeatureRecords(t *testing.T) {
+	for _, value := range []string{
+		"pi", "claude-code", "codex", "cursor", "opencode", "copilot",
+		"opus", "sonnet", "haiku", "fable", "gpt-5.6-sol", "gpt-5.2", "claude-opus-5-1",
+		"low", "medium", "high", "xhigh", "max",
+	} {
+		if _, err := New(value, value, value); err != nil {
+			t.Errorf("New(%q) = %v, want accepted", value, err)
+		}
 	}
 }
 

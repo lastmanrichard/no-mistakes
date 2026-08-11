@@ -296,17 +296,27 @@ func parseImplementationPushOptions(options []string) (ipc.ImplementationProvena
 	return implementation, nil
 }
 
+// parseScalarPushOption returns the single value declared for prefix, refusing
+// a push that declared it more than once with different values.
+//
+// "Seen" is tracked separately from the value because an explicitly empty
+// option (`<prefix>=`) is a declaration too. Conflating the two would make the
+// refusal order-dependent - `model=` then `model=opus` would be accepted while
+// the reverse was refused - and push options are untrusted input, so the rule
+// must hold in both orders.
 func parseScalarPushOption(options []string, prefix, label string) (string, error) {
 	found := ""
+	seen := false
 	for _, option := range options {
 		value, ok := strings.CutPrefix(option, prefix)
 		if !ok {
 			continue
 		}
-		if found != "" && found != value {
+		if seen && found != value {
 			return "", fmt.Errorf("conflicting %s push options", label)
 		}
 		found = value
+		seen = true
 	}
 	return found, nil
 }

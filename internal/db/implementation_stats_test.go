@@ -169,3 +169,124 @@ func findingsJSONForTest(t *testing.T, ids ...string) string {
 	}
 	return out + `]}`
 }
+
+// A resumed session's raw counters are cumulative, so summing them charges
+// earlier rounds again. The report must sum per-round deltas instead - for
+// input, output, AND cache-read.
+func TestImplementationStatsReportSumsPerRoundTokensForResumedSessions(t *testing.T) {
+	d := openTestDB(t)
+	repo, err := d.InsertRepo("/tmp/resumed-tokens", "https://example.com/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := seedImplementationRun(t, d, repo.ID, "resumed", nil, provenance.Implementation{Harness: "pi"})
+
+	// Round 1 starts the session; round 2 resumes it and reports cumulative raw
+	// counters alongside this round's true deltas.
+	seedInvocation(t, d, AgentInvocation{
+		RunID: run.ID, StepName: "review", Round: 1, Purpose: "review-fix", Agent: "codex",
+		SessionMode: InvocationModeStarted, SessionKey: "session-1", ExitStatus: "ok", DurationMS: 100,
+		InputTokens: 100, OutputTokens: 20, CacheReadTokens: 10,
+		DeltaInputTokens: intPtr(100), DeltaOutputTokens: intPtr(20), DeltaCacheReadTokens: intPtr(10),
+	})
+	seedInvocation(t, d, AgentInvocation{
+		RunID: run.ID, StepName: "review", Round: 2, Purpose: "review-fix", Agent: "codex",
+		SessionMode: InvocationModeResumed, SessionKey: "session-1", ExitStatus: "ok", DurationMS: 100,
+		InputTokens: 150, OutputTokens: 35, CacheReadTokens: 18,
+		DeltaInputTokens: intPtr(50), DeltaOutputTokens: intPtr(15), DeltaCacheReadTokens: intPtr(8),
+	})
+
+	stats := implementationStatsFor(t, d, "-/pi/-/-")
+	if stats.InputTokens != 150 {
+		t.Errorf("input tokens = %d, want 150 (raw cumulative sum would be 250)", stats.InputTokens)
+	}
+	if stats.OutputTokens != 35 {
+		t.Errorf("output tokens = %d, want 35 (raw cumulative sum would be 55)", stats.OutputTokens)
+	}
+	if stats.CacheReadTokens != 18 {
+		t.Errorf("cache-read tokens = %d, want 18 (raw cumulative sum would be 28)", stats.CacheReadTokens)
+	}
+	if stats.TokenRows != 2 || stats.Invocations != 2 {
+		t.Errorf("coverage = %d/%d, want 2/2", stats.TokenRows, stats.Invocations)
+	}
+}
+
+// A resumed row predating the delta columns cannot state its own cost. It must
+// be excluded and reported as a coverage gap, never guessed at from the
+// cumulative counters.
+func TestImplementationStatsReportExcludesResumedRowsWithoutPerRoundEvidence(t *testing.T) {
+	d := openTestDB(t)
+	repo, err := d.InsertRepo("/tmp/legacy-resumed-tokens", "https://example.com/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := seedImplementationRun(t, d, repo.ID, "legacy", nil, provenance.Implementation{Harness: "pi"})
+
+	// A cold row without deltas is per-round by construction, so it still counts.
+	seedInvocation(t, d, AgentInvocation{
+		RunID: run.ID, StepName: "review", Round: 1, Purpose: "review", Agent: "claude",
+		SessionMode: InvocationModeCold, ExitStatus: "ok", DurationMS: 100,
+		InputTokens: 70, OutputTokens: 7, CacheReadTokens: 3,
+	})
+	seedInvocation(t, d, AgentInvocation{
+		RunID: run.ID, StepName: "review", Round: 2, Purpose: "review-fix", Agent: "codex",
+		SessionMode: InvocationModeResumed, SessionKey: "legacy-session", ExitStatus: "ok", DurationMS: 100,
+		InputTokens: 900, OutputTokens: 90, CacheReadTokens: 40,
+	})
+
+	stats := implementationStatsFor(t, d, "-/pi/-/-")
+	if stats.InputTokens != 70 || stats.OutputTokens != 7 || stats.CacheReadTokens != 3 {
+		t.Errorf("totals = %d/%d/%d, want the cold row alone (70/7/3)", stats.InputTokens, stats.OutputTokens, stats.CacheReadTokens)
+	}
+	if stats.TokenRows != 1 || stats.Invocations != 2 {
+		t.Errorf("coverage = %d/%d, want 1/2 so the gap is visible", stats.TokenRows, stats.Invocations)
+	}
+}
+
+func TestPerRoundTokensPrefersDeltasAndRefusesToGuessResumedTotals(t *testing.T) {
+	withDeltas := AgentInvocation{
+		SessionMode: InvocationModeResumed, InputTokens: 150, OutputTokens: 35, CacheReadTokens: 18,
+		DeltaInputTokens: intPtr(50), DeltaOutputTokens: intPtr(15), DeltaCacheReadTokens: intPtr(8),
+	}
+	if in, out, cache, known := withDeltas.PerRoundTokens(); !known || in != 50 || out != 15 || cache != 8 {
+		t.Errorf("resumed row with deltas = %d/%d/%d known=%v, want 50/15/8 known=true", in, out, cache, known)
+	}
+
+	cold := AgentInvocation{SessionMode: InvocationModeCold, InputTokens: 70, OutputTokens: 7, CacheReadTokens: 3}
+	if in, out, cache, known := cold.PerRoundTokens(); !known || in != 70 || out != 7 || cache != 3 {
+		t.Errorf("cold row without deltas = %d/%d/%d known=%v, want 70/7/3 known=true", in, out, cache, known)
+	}
+
+	legacyResumed := AgentInvocation{SessionMode: InvocationModeResumed, InputTokens: 900, OutputTokens: 90, CacheReadTokens: 40}
+	if in, out, cache, known := legacyResumed.PerRoundTokens(); known || in != 0 || out != 0 || cache != 0 {
+		t.Errorf("resumed row without deltas = %d/%d/%d known=%v, want 0/0/0 known=false", in, out, cache, known)
+	}
+
+	// A partially reported delta set is not per-round evidence either.
+	partial := AgentInvocation{SessionMode: InvocationModeResumed, InputTokens: 900, DeltaInputTokens: intPtr(50)}
+	if _, _, _, known := partial.PerRoundTokens(); known {
+		t.Error("a partial delta set was treated as complete per-round evidence")
+	}
+}
+
+func seedInvocation(t *testing.T, d *DB, inv AgentInvocation) {
+	t.Helper()
+	if _, err := d.InsertAgentInvocation(inv); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func implementationStatsFor(t *testing.T, d *DB, label string) ImplementationStats {
+	t.Helper()
+	report, err := d.ImplementationStatsReport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stats := range report {
+		if stats.Identity.Label() == label {
+			return stats
+		}
+	}
+	t.Fatalf("identity %q missing from report: %#v", label, report)
+	return ImplementationStats{}
+}

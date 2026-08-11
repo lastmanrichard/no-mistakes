@@ -164,7 +164,7 @@ func TestStatsImplementationsComparesIdentitiesAgainstExistingEvidence(t *testin
 	}
 	for _, want := range []string{
 		"IMPLEMENTATION", "openai/pi/gpt-5.6-sol/high", "anthropic/claude-code/opus/high",
-		"REVIEW RNDS", "REPORTED", "INVOCATIONS", "CI READY", "MERGED", "IN TOK",
+		"REVIEW RNDS", "REPORTED", "INVOCATIONS", "CI READY", "MERGED", "TOK ROWS", "IN TOK",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("stats --implementations missing %q in:\n%s", want, out)
@@ -222,5 +222,45 @@ func TestStatsImplementationsGroupsUndeclaredHistory(t *testing.T) {
 	}
 	if strings.Contains(out, "reviewer ") {
 		t.Fatalf("run without a selected reviewer reported one:\n%s", out)
+	}
+}
+
+// The CLI boundary refuses a credential-shaped descriptor before opening a run,
+// and its structured error must not print the value it refused to store.
+func TestAxiRunRefusesCredentialShapedProvenanceWithoutEchoingIt(t *testing.T) {
+	const token = "ghp_abcdefghijklmnopqrstuvwx12"
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := runAxiRun(cmd, false, nil, "goal", "", ipc.ImplementationProvenance{Harness: "pi", Model: token}); err == nil {
+		t.Fatal("credential-shaped provenance succeeded")
+	}
+	if !strings.Contains(out.String(), "looks like an API token") {
+		t.Fatalf("error output = %s", out.String())
+	}
+	if strings.Contains(out.String(), token) {
+		t.Fatalf("error output echoed the credential:\n%s", out.String())
+	}
+}
+
+// Nothing a caller could not store can appear in a rendered surface, because
+// only validated provenance ever reaches a run. This pins the rendering side of
+// that boundary: the descriptors on a run view are exactly what validation
+// admitted, so status and statistics inherit the bound rather than re-checking.
+func TestRenderedProvenanceIsOnlyEverValidatedDescriptors(t *testing.T) {
+	const token = "ghp_abcdefghijklmnopqrstuvwx12"
+	if _, err := provenance.New("pi", token, "high"); err == nil {
+		t.Fatal("validation admitted a credential-shaped descriptor, so rendering could show one")
+	}
+	declared, err := provenance.New("pi", "gpt-5.6-sol", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := axiDoc(runObjectField(runView{ID: "run-1", Status: string(types.RunRunning), Implementation: declared}))
+	if strings.Contains(out, token) {
+		t.Fatalf("rendered output contained the credential:\n%s", out)
+	}
+	if !strings.Contains(out, "model: gpt-5.6-sol") {
+		t.Fatalf("rendered output lost the declared descriptor:\n%s", out)
 	}
 }

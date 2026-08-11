@@ -43,6 +43,17 @@ type ImplementationStats struct {
 	Invocations     int
 	AgentDurationMS int64
 	ParkedMS        int64
+
+	// Token totals are summed from per-round amounts (AgentInvocation.
+	// PerRoundTokens), never the raw counters, which are cumulative for a
+	// resumed session and would charge earlier rounds again.
+	//
+	// TokenRows is how many of Invocations contributed: a resumed row written
+	// before the delta columns existed cannot state its own cost, so it is
+	// excluded here and reported as the gap instead of being guessed at. A
+	// total is comparable between identities only to the extent their coverage
+	// is comparable, which is why the count travels with the totals.
+	TokenRows       int
 	InputTokens     int64
 	OutputTokens    int64
 	CacheReadTokens int64
@@ -142,9 +153,12 @@ func (d *DB) accumulateRunImplementationStats(run *Run, stats *ImplementationSta
 	for _, inv := range invocations {
 		stats.Invocations++
 		stats.AgentDurationMS += inv.DurationMS
-		stats.InputTokens += int64(inv.InputTokens)
-		stats.OutputTokens += int64(inv.OutputTokens)
-		stats.CacheReadTokens += int64(inv.CacheReadTokens)
+		if input, output, cacheRead, known := inv.PerRoundTokens(); known {
+			stats.TokenRows++
+			stats.InputTokens += int64(input)
+			stats.OutputTokens += int64(output)
+			stats.CacheReadTokens += int64(cacheRead)
+		}
 		if inv.WorkloadFiles != nil {
 			stats.WorkloadFiles += *inv.WorkloadFiles
 		}

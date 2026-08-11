@@ -77,6 +77,9 @@ func renderImplementationReport(w io.Writer, database *db.DB) error {
 		return nil
 	}
 	fmt.Fprintln(w, "IMPLEMENTATION is provider/harness/model/effort; \"-\" means that part was not declared.")
+	fmt.Fprintln(w, "Token totals are per-round amounts. TOK ROWS is how many invocations could state their own")
+	fmt.Fprintln(w, "cost: a resumed session recorded before per-round deltas existed is excluded rather than")
+	fmt.Fprintln(w, "double-counted, so compare totals only across comparable coverage.")
 	fmt.Fprintln(w, "Join further evidence per run with `no-mistakes stats --run <id>`.")
 
 	// Table 1: identity, pipeline outcome, and delivery outcome.
@@ -97,12 +100,13 @@ func renderImplementationReport(w io.Writer, database *db.DB) error {
 	// Table 2: review workload, findings, and what the agents cost.
 	fmt.Fprintln(w)
 	tw = tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "IMPLEMENTATION\tREVIEW RNDS\tFIX RNDS\tREPORTED\tFIXED\tINVOCATIONS\tAGENT TIME\tPARKED\tIN TOK\tOUT TOK\tCACHE RD TOK\tWORK (f/l)")
+	fmt.Fprintln(tw, "IMPLEMENTATION\tREVIEW RNDS\tFIX RNDS\tREPORTED\tFIXED\tINVOCATIONS\tAGENT TIME\tPARKED\tTOK ROWS\tIN TOK\tOUT TOK\tCACHE RD TOK\tWORK (f/l)")
 	for _, stats := range report {
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%d/%d\n",
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%d/%d\t%d\t%d\t%d\t%d/%d\n",
 			stats.Identity.Label(),
 			stats.ReviewRounds, stats.ReviewFixRounds, stats.ReportedFindings, stats.FixedFindings,
 			stats.Invocations, formatMS(stats.AgentDurationMS), formatMS(stats.ParkedMS),
+			stats.TokenRows, stats.Invocations,
 			stats.InputTokens, stats.OutputTokens, stats.CacheReadTokens,
 			stats.WorkloadFiles, stats.WorkloadLines,
 		)

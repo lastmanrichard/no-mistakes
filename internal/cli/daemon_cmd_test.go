@@ -157,12 +157,41 @@ func TestImplementationProvenancePushOptionsOmitUndeclaredDescriptors(t *testing
 	}
 }
 
-func TestConflictingImplementationProvenancePushOptionsAreRefused(t *testing.T) {
-	_, err := parseImplementationPushOptions([]string{
-		"no-mistakes.implementation-model=gpt-5.6-sol",
+// Push options are untrusted input, so a repeated declaration must be refused
+// whichever order it arrives in - including when one of the two is explicitly
+// empty, which is a declaration rather than an absence.
+func TestConflictingImplementationProvenancePushOptionsAreRefusedInEitherOrder(t *testing.T) {
+	orders := map[string][]string{
+		"two values":       {"no-mistakes.implementation-model=gpt-5.6-sol", "no-mistakes.implementation-model=opus"},
+		"value then empty": {"no-mistakes.implementation-model=opus", "no-mistakes.implementation-model="},
+		"empty then value": {"no-mistakes.implementation-model=", "no-mistakes.implementation-model=opus"},
+	}
+	for name, options := range orders {
+		t.Run(name, func(t *testing.T) {
+			got, err := parseImplementationPushOptions(options)
+			if err == nil {
+				t.Fatalf("accepted two different declarations as %#v", got)
+			}
+			if !strings.Contains(err.Error(), "conflicting implementation-model push options") {
+				t.Fatalf("conflicting provenance error = %v", err)
+			}
+		})
+	}
+
+	// The provider option shares the same parser, so it gains the same rule.
+	if _, err := parseImplementationProviderPushOptions([]string{
+		"no-mistakes.implementation-provider=",
+		"no-mistakes.implementation-provider=openai",
+	}); err == nil {
+		t.Fatal("accepted an empty-then-value implementation-provider declaration")
+	}
+
+	// A repeated identical declaration is not a conflict.
+	got, err := parseImplementationPushOptions([]string{
+		"no-mistakes.implementation-model=opus",
 		"no-mistakes.implementation-model=opus",
 	})
-	if err == nil || !strings.Contains(err.Error(), "conflicting implementation-model push options") {
-		t.Fatalf("conflicting provenance error = %v", err)
+	if err != nil || got.Model != "opus" {
+		t.Fatalf("identical repeated declaration = %#v, %v", got, err)
 	}
 }

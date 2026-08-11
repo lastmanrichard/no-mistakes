@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 
@@ -154,4 +155,79 @@ func TestRerunInheritsImmutableImplementationProvenanceAndRejectsConflict(t *tes
 	if err == nil || !strings.Contains(err.Error(), "conflicts with the immutable recorded value") {
 		t.Fatalf("conflicting rerun error = %v", err)
 	}
+}
+
+// A credential pasted into a push option must never reach storage. This asserts
+// the whole boundary: the push is refused, no run is created, and the value is
+// absent from every column of the runs table.
+func TestPushReceivedRefusesCredentialShapedProvenanceAndPersistsNothing(t *testing.T) {
+	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step { return nil })
+	_, headSHA := setupTestGitRepo(t, p, d, "credential-provenance")
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	const token = "ghp_abcdefghijklmnopqrstuvwx12"
+	var result ipc.PushReceivedResult
+	err = client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+		Gate: p.RepoDir("credential-provenance"), Ref: "refs/heads/main",
+		Old: provenanceZeroSHA, New: headSHA,
+		Implementation: ipc.ImplementationProvenance{Harness: "pi", Model: token},
+	}, &result)
+	if err == nil {
+		t.Fatal("credential-shaped provenance was accepted")
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatalf("refusal echoed the credential back to the caller: %v", err)
+	}
+	runs, getErr := d.GetRunsByRepo("credential-provenance")
+	if getErr != nil {
+		t.Fatal(getErr)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("credential-shaped provenance created %d runs", len(runs))
+	}
+	if found := runsTableContains(t, p.DB(), token); found {
+		t.Fatal("the credential reached the runs table")
+	}
+}
+
+// runsTableContains reports whether any text column of any run row contains
+// value, so a persistence assertion cannot miss a column added later.
+func runsTableContains(t *testing.T, dbPath, value string) bool {
+	t.Helper()
+	sqlDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	rows, err := sqlDB.Query(`SELECT * FROM runs`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		cells := make([]any, len(columns))
+		for i := range cells {
+			cells[i] = new(sql.RawBytes)
+		}
+		if err := rows.Scan(cells...); err != nil {
+			t.Fatal(err)
+		}
+		for _, cell := range cells {
+			if strings.Contains(string(*cell.(*sql.RawBytes)), value) {
+				return true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return false
 }

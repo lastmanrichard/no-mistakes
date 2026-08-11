@@ -28,9 +28,21 @@ const MaxValueLen = 64
 // declared nothing, which is exactly how every run recorded before this
 // existed reads back.
 //
-// It carries no prompts, model output, credentials, command arguments, or
-// paths, and the validated character set makes those unrepresentable rather
-// than merely discouraged.
+// What the validation below actually guarantees, and what it does not:
+//
+//   - Guaranteed by the grammar: a value cannot be free text, a filesystem
+//     path, a URL, a `user:password` pair, a whitespace phrase, a multi-line
+//     value, or anything longer than MaxValueLen. Those shapes need characters
+//     the grammar has no room for, so they are unrepresentable.
+//   - Best effort only: known credential token formats are refused by their
+//     published prefixes (see knownCredentialPrefixes). This catches a pasted
+//     API token, but it cannot prove that an arbitrary short alphanumeric
+//     string is not a secret - nothing short of a closed vocabulary could.
+//
+// So the contract is a bounded descriptor, not a secret filter: declare only
+// identifiers you would be willing to put in a commit message. Values stay
+// local (never sent to remote telemetry) and are rendered in local status and
+// statistics, which is the exposure a caller is accepting.
 type Implementation struct {
 	// Harness is the tool the implementer drove (for example "pi" or
 	// "claude-code").
@@ -82,10 +94,18 @@ func New(harness, model, effort string) (Implementation, error) {
 	return out, nil
 }
 
-// parseValue enforces the whole bound: length, and a character set that has no
-// path separator, no scheme or credential punctuation, and no whitespace. That
-// is what keeps a path, a URL, a secret, or a multi-value push option from
-// being representable as provenance in the first place.
+// parseValue enforces the bound: length, a character set with no path
+// separator, no scheme or credential punctuation and no whitespace, and a
+// refusal of known credential token formats.
+//
+// The grammar is what makes a path, URL, credential pair, or multi-value push
+// option unrepresentable. The prefix check is a narrower, best-effort backstop
+// for a pasted token that happens to fit the grammar; see the Implementation
+// doc comment for the honest limit of that check.
+//
+// No rejection error ever echoes the offending value: the one thing worse than
+// storing a pasted secret is printing it back into a terminal, a log, or an
+// agent transcript.
 func parseValue(label, value string) (string, error) {
 	value = strings.ToLower(strings.TrimSpace(value))
 	if value == "" {
@@ -104,11 +124,49 @@ func parseValue(label, value string) (string, error) {
 	if !isAlphanumeric(runes[0]) {
 		return "", fmt.Errorf("%s must start with a letter or digit", label)
 	}
+	if hasKnownCredentialPrefix(value) {
+		return "", fmt.Errorf("%s looks like an API token; pass the descriptive identifier instead, and rotate that credential if it was real", label)
+	}
 	return value, nil
 }
 
 func isAlphanumeric(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+}
+
+// knownCredentialPrefixes are published token prefixes that fit the descriptor
+// grammar and would otherwise be storable. The list is deliberately a denylist
+// of formats their issuers document, not an attempt at secret detection: an
+// unrecognized token still passes, which is why the Implementation contract
+// promises a bounded descriptor rather than a secret filter.
+//
+// Over-rejecting is the safe direction here. Each entry would be an implausible
+// start for a harness, model, or effort name, so a false positive costs a
+// caller one rename while a false negative persists a live credential.
+var knownCredentialPrefixes = []string{
+	"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", // GitHub
+	"glpat-", "gldt-", "glrt-", "glsoat-", // GitLab
+	"sk-", "sk_live_", "sk_test_", "rk_live_", "rk_test_", "pk_live_", // OpenAI/Anthropic, Stripe
+	"xoxb-", "xoxp-", "xoxa-", "xoxs-", "xoxr-", "xoxe-", // Slack
+	"npm_",                          // npm
+	"dop_v1_", "dor_v1_", "doo_v1_", // DigitalOcean
+	"shpat_", "shpss_", "shpca_", // Shopify
+	"sq0atp-", "sq0csp-", // Square
+	"hf_",                                                                  // Hugging Face
+	"sg.",                                                                  // SendGrid
+	"atatt3",                                                               // Atlassian
+	"akia", "asia", "aroa", "aida", "aipa", "anpa", "anva", "apka", "agpa", // AWS key ids
+	"aiza", // Google API key
+	"eyj",  // a JWT's base64url header ({"alg" -> eyJhbGci)
+}
+
+func hasKnownCredentialPrefix(value string) bool {
+	for _, prefix := range knownCredentialPrefixes {
+		if strings.HasPrefix(value, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // Reconcile returns the provenance a reattached or rerun run must carry.
