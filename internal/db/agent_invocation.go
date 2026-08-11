@@ -110,6 +110,28 @@ type AgentInvocation struct {
 	FindingCount *int
 }
 
+// PerRoundTokens returns what this one invocation cost, never a resumed
+// session's running total. It is the read-side counterpart to
+// agent.PerRoundTokens, which computes the stored deltas at record time, and it
+// is the only sanctioned way to sum tokens across invocations.
+//
+// The Delta* columns are authoritative when present. When they are absent, the
+// raw counters are per-round only for a session that starts fresh
+// (cold/started/fallback), which is exactly what the Delta* doc comment above
+// states. For a resumed row with no delta - a row written before those columns
+// existed - the raw counters are cumulative and this invocation's own cost is
+// genuinely unknown, so known is false. Callers must exclude such a row and
+// report the gap rather than charge its earlier rounds a second time.
+func (inv AgentInvocation) PerRoundTokens() (input, output, cacheRead int, known bool) {
+	if inv.DeltaInputTokens != nil && inv.DeltaOutputTokens != nil && inv.DeltaCacheReadTokens != nil {
+		return *inv.DeltaInputTokens, *inv.DeltaOutputTokens, *inv.DeltaCacheReadTokens, true
+	}
+	if inv.SessionMode == InvocationModeResumed {
+		return 0, 0, 0, false
+	}
+	return inv.InputTokens, inv.OutputTokens, inv.CacheReadTokens, true
+}
+
 // agentInvocationColumns is the canonical column order shared by insert and
 // select so the placeholder list and scan destinations cannot drift apart.
 const agentInvocationColumns = `id, run_id, step_name, round, purpose, agent, model, model_provider,

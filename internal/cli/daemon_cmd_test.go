@@ -4,8 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -121,5 +123,75 @@ func TestParseIntentPushOptionsNone(t *testing.T) {
 	}
 	if got != "" {
 		t.Fatalf("parseIntentPushOptions(no intent) = %q, want empty", got)
+	}
+}
+
+func TestImplementationProvenancePushOptionRoundTrip(t *testing.T) {
+	declared := ipc.ImplementationProvenance{Harness: "pi", Model: "gpt-5.6-sol", Effort: "high"}
+	options := append([]string{"no-mistakes.skip=test"}, formatImplementationPushOptions(declared)...)
+	got, err := parseImplementationPushOptions(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != declared {
+		t.Fatalf("round-trip mismatch:\n got %#v\nwant %#v", got, declared)
+	}
+}
+
+// Undeclared descriptors must not ride the push at all, so a caller who names
+// only a harness does not silently create an empty-string model identity.
+func TestImplementationProvenancePushOptionsOmitUndeclaredDescriptors(t *testing.T) {
+	options := formatImplementationPushOptions(ipc.ImplementationProvenance{Harness: "pi"})
+	if len(options) != 1 || options[0] != "no-mistakes.implementation-harness=pi" {
+		t.Fatalf("push options = %#v", options)
+	}
+	if got := formatImplementationPushOptions(ipc.ImplementationProvenance{}); len(got) != 0 {
+		t.Fatalf("undeclared provenance produced push options: %#v", got)
+	}
+	parsed, err := parseImplementationPushOptions([]string{"no-mistakes.skip=test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed != (ipc.ImplementationProvenance{}) {
+		t.Fatalf("parsed provenance from unrelated options: %#v", parsed)
+	}
+}
+
+// Push options are untrusted input, so a repeated declaration must be refused
+// whichever order it arrives in - including when one of the two is explicitly
+// empty, which is a declaration rather than an absence.
+func TestConflictingImplementationProvenancePushOptionsAreRefusedInEitherOrder(t *testing.T) {
+	orders := map[string][]string{
+		"two values":       {"no-mistakes.implementation-model=gpt-5.6-sol", "no-mistakes.implementation-model=opus"},
+		"value then empty": {"no-mistakes.implementation-model=opus", "no-mistakes.implementation-model="},
+		"empty then value": {"no-mistakes.implementation-model=", "no-mistakes.implementation-model=opus"},
+	}
+	for name, options := range orders {
+		t.Run(name, func(t *testing.T) {
+			got, err := parseImplementationPushOptions(options)
+			if err == nil {
+				t.Fatalf("accepted two different declarations as %#v", got)
+			}
+			if !strings.Contains(err.Error(), "conflicting implementation-model push options") {
+				t.Fatalf("conflicting provenance error = %v", err)
+			}
+		})
+	}
+
+	// The provider option shares the same parser, so it gains the same rule.
+	if _, err := parseImplementationProviderPushOptions([]string{
+		"no-mistakes.implementation-provider=",
+		"no-mistakes.implementation-provider=openai",
+	}); err == nil {
+		t.Fatal("accepted an empty-then-value implementation-provider declaration")
+	}
+
+	// A repeated identical declaration is not a conflict.
+	got, err := parseImplementationPushOptions([]string{
+		"no-mistakes.implementation-model=opus",
+		"no-mistakes.implementation-model=opus",
+	})
+	if err != nil || got.Model != "opus" {
+		t.Fatalf("identical repeated declaration = %#v, %v", got, err)
 	}
 }

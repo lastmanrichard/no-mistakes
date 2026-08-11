@@ -74,6 +74,19 @@ type PushReceivedParams struct {
 	SkipSteps              []types.StepName `json:"skip_steps,omitempty"`
 	Intent                 string           `json:"intent,omitempty"`
 	ImplementationProvider string           `json:"implementation_provider,omitempty"`
+	// Implementation is passive provenance describing the harness that produced
+	// the pushed change. It is validated at the daemon boundary and drives
+	// nothing; every field is optional.
+	Implementation ImplementationProvenance `json:"implementation,omitempty"`
+}
+
+// ImplementationProvenance is the wire form of internal/provenance's bounded
+// implementation descriptors. It carries the raw caller-supplied strings; the
+// daemon validates and canonicalizes them before anything is stored.
+type ImplementationProvenance struct {
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
 }
 
 // GetRunParams requests a single run by ID.
@@ -130,6 +143,10 @@ type RerunParams struct {
 	SkipSteps              []types.StepName `json:"skip_steps,omitempty"`
 	Intent                 string           `json:"intent,omitempty"`
 	ImplementationProvider string           `json:"implementation_provider,omitempty"`
+	// Implementation is passive provenance for the replacement run. When the
+	// selected prior run already recorded provenance, that value is inherited
+	// and a differing value here is refused.
+	Implementation ImplementationProvenance `json:"implementation,omitempty"`
 }
 
 // SubscribeParams starts an event stream for a run.
@@ -252,6 +269,9 @@ type RunInfo struct {
 	BaseSHA                  string          `json:"base_sha"`
 	Status                   types.RunStatus `json:"status"`
 	ImplementationProvider   *string         `json:"implementation_provider,omitempty"`
+	ImplementationHarness    *string         `json:"implementation_harness,omitempty"`
+	ImplementationModel      *string         `json:"implementation_model,omitempty"`
+	ImplementationEffort     *string         `json:"implementation_effort,omitempty"`
 	ReviewerProvider         *string         `json:"reviewer_provider,omitempty"`
 	ReviewerModel            *string         `json:"reviewer_model,omitempty"`
 	ObservedReviewerProvider *string         `json:"observed_reviewer_provider,omitempty"`

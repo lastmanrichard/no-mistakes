@@ -19,6 +19,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
+	"github.com/kunchenguid/no-mistakes/internal/provenance"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/spf13/cobra"
@@ -63,6 +64,7 @@ func newAxiRunCmd() *cobra.Command {
 	var skipValue string
 	var intent string
 	var implementationProvider string
+	var implementation ipc.ImplementationProvenance
 
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -78,6 +80,13 @@ func newAxiRunCmd() *cobra.Command {
 			"--implementation-provider openai|anthropic records immutable implementation\n" +
 			"provenance and requires session-free AI review turns to use the supported,\n" +
 			"authenticated opposite-provider reviewer. Other agent duties are unchanged.\n\n" +
+			"--implementation-harness, --implementation-model, and --implementation-effort\n" +
+			"record optional immutable provenance about how the change was produced. They\n" +
+			"are passive: they change no reviewer, agent, or gate, and exist so local\n" +
+			"statistics can compare implementation identities. Each is a short identifier\n" +
+			"(letters, digits and . _ - +), so free text, paths and URLs cannot be stored;\n" +
+			"known API-token formats are refused too, but that backstop is not a secret\n" +
+			"filter, so declare only what you would put in a commit message.\n\n" +
 			"The calling agent drives AXI approval gates but does not become the pipeline\n" +
 			"agent. The daemon requires a supported native agent binary, the `agent: cursor`\n" +
 			"ACP alias, or an explicit `acp:<target>` through `acpx`, and fails before the\n" +
@@ -92,13 +101,16 @@ func newAxiRunCmd() *cobra.Command {
 				"has_intent":         strings.TrimSpace(intent) != "",
 				"has_skip":           strings.TrimSpace(skipValue) != "",
 				"independent_review": strings.TrimSpace(implementationProvider) != "",
+				// Whether provenance was declared, never its values: no
+				// implementation identity is ever sent to remote telemetry.
+				"has_implementation_provenance": implementation != ipc.ImplementationProvenance{},
 			}, func() error {
 				skipSteps, err := parseSkipSteps(skipValue)
 				if err != nil {
 					return emitError(cmd, 2, err.Error(),
 						"Valid steps: intent, rebase, review, test, document, lint, push, pr, ci")
 				}
-				return runAxiRun(cmd, autoYes, skipSteps, intent, implementationProvider)
+				return runAxiRun(cmd, autoYes, skipSteps, intent, implementationProvider, implementation)
 			})
 		},
 	}
@@ -106,10 +118,13 @@ func newAxiRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&skipValue, "skip", "", "comma-separated pipeline steps to skip")
 	cmd.Flags().StringVar(&intent, "intent", "", "what the user set out to accomplish (not a description of the diff); used instead of inferring from transcripts (required to start a run)")
 	cmd.Flags().StringVar(&implementationProvider, "implementation-provider", "", "implementation model-provider family (openai or anthropic); requires an independently routed AI review")
+	cmd.Flags().StringVar(&implementation.Harness, "implementation-harness", "", "short identifier for the harness that implemented the change (passive provenance)")
+	cmd.Flags().StringVar(&implementation.Model, "implementation-model", "", "short identifier for the implementing model (passive provenance; never selects an agent)")
+	cmd.Flags().StringVar(&implementation.Effort, "implementation-effort", "", "short identifier for the reasoning effort the implementer ran at (passive provenance)")
 	return cmd
 }
 
-func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, intent, implementationProvider string) error {
+func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, intent, implementationProvider string, implementation ipc.ImplementationProvenance) error {
 	ctx := cmd.Context()
 	implementationProvider = strings.TrimSpace(implementationProvider)
 	if implementationProvider != "" {
@@ -119,6 +134,15 @@ func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, int
 		}
 		implementationProvider = string(provider)
 	}
+	// Canonicalize locally so the caller learns about a malformed descriptor
+	// before a run is triggered, and so reattachment compares the same
+	// canonical values the daemon stored.
+	declaredImplementation, err := provenance.New(implementation.Harness, implementation.Model, implementation.Effort)
+	if err != nil {
+		return emitError(cmd, 2, err.Error(),
+			"Pass a short identifier such as --implementation-harness pi --implementation-model gpt-5.6-sol --implementation-effort high")
+	}
+	implementation = implementationProvenanceWire(declaredImplementation)
 	env, err := openAxiRunEnv()
 	if err != nil {
 		return emitError(cmd, 1, err.Error(), repoInitHelp(err)...)
@@ -140,13 +164,19 @@ func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, int
 	}
 
 	runID := activeRunID(env, branch, headSHA)
-	if runID != "" && implementationProvider != "" {
+	if runID != "" && (implementationProvider != "" || !declaredImplementation.IsZero()) {
 		existing, err := getRunInfo(env.client, runID)
 		if err != nil || existing == nil {
-			return emitError(cmd, 1, fmt.Sprintf("load active run implementation provider: %v", err))
+			return emitError(cmd, 1, fmt.Sprintf("load active run implementation provenance: %v", err))
 		}
 		if err := validateActiveImplementationProvider(existing, implementationProvider); err != nil {
 			return emitError(cmd, 2, err.Error(), "Retry without changing the provider, or finish/cancel the active run before starting a different run")
+		}
+		// Reattaching never rewrites what the run recorded, so a differing or
+		// newly added declaration is a caller mistake to surface, not history
+		// to overwrite.
+		if err := provenance.Verify(runImplementation(existing), declaredImplementation); err != nil {
+			return emitError(cmd, 2, err.Error(), "Retry without changing the provenance, or finish/cancel the active run before starting a different run")
 		}
 	}
 	if runID == "" {
@@ -169,7 +199,7 @@ func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, int
 			return guard(cmd)
 		}
 		var err error
-		runID, err = triggerRun(ctx, env, branch, headSHA, skipSteps, intent, implementationProvider)
+		runID, err = triggerRun(ctx, env, branch, headSHA, skipSteps, intent, implementationProvider, implementation)
 		if err != nil {
 			if ownershipErr, ok := err.(*branchOwnershipError); ok {
 				return emitBranchOwnershipError(cmd, ownershipErr)
@@ -197,6 +227,28 @@ func validateActiveImplementationProvider(run *ipc.RunInfo, requested string) er
 		return fmt.Errorf("implementation provider %q conflicts with immutable active-run value %q", requested, recorded)
 	}
 	return nil
+}
+
+// runImplementation reads the passive provenance a run already recorded.
+func runImplementation(run *ipc.RunInfo) provenance.Implementation {
+	if run == nil {
+		return provenance.Implementation{}
+	}
+	return provenance.Implementation{
+		Harness: deref(run.ImplementationHarness),
+		Model:   deref(run.ImplementationModel),
+		Effort:  deref(run.ImplementationEffort),
+	}
+}
+
+// implementationProvenanceWire converts validated provenance back to its wire
+// form for transport to the daemon.
+func implementationProvenanceWire(implementation provenance.Implementation) ipc.ImplementationProvenance {
+	return ipc.ImplementationProvenance{
+		Harness: implementation.Harness,
+		Model:   implementation.Model,
+		Effort:  implementation.Effort,
+	}
 }
 
 func configErrorForFreshAxiRun(env *axiEnv, runID string) error {
@@ -329,7 +381,7 @@ func freshRunBranchOwnershipState(ctx context.Context, env *axiEnv) *branchsync.
 // the gate to trigger a pipeline, and falls back to a rerun when the push was a
 // no-op (the gate already had this commit). Callers must check for an existing
 // active run first (see activeRunID) and apply pre-flight guards.
-func triggerRun(ctx context.Context, env *axiEnv, branch, headSHA string, skipSteps []types.StepName, intent, implementationProvider string) (string, error) {
+func triggerRun(ctx context.Context, env *axiEnv, branch, headSHA string, skipSteps []types.StepName, intent, implementationProvider string, implementation ipc.ImplementationProvenance) (string, error) {
 	pushOptions := formatSkipPushOptions(skipSteps)
 	if opt := formatIntentPushOption(intent); opt != "" {
 		pushOptions = append(pushOptions, opt)
@@ -337,6 +389,7 @@ func triggerRun(ctx context.Context, env *axiEnv, branch, headSHA string, skipSt
 	if opt := formatImplementationProviderPushOption(implementationProvider); opt != "" {
 		pushOptions = append(pushOptions, opt)
 	}
+	pushOptions = append(pushOptions, formatImplementationPushOptions(implementation)...)
 	priorRunIDs, err := runIDsForHead(env.client, env.repo.ID, branch, headSHA)
 	if err != nil {
 		// An active run can still be found below. Without a baseline, however,
@@ -366,7 +419,7 @@ func triggerRun(ctx context.Context, env *axiEnv, branch, headSHA string, skipSt
 	// No run appeared: the push was likely up-to-date. Rerun the latest gate
 	// head so `axi run` is still useful when there are no new commits.
 	var rr ipc.RerunResult
-	if err := env.client.Call(ipc.MethodRerun, rerunParams(env.repo.ID, branch, skipSteps, intent, implementationProvider), &rr); err != nil {
+	if err := env.client.Call(ipc.MethodRerun, rerunParams(env.repo.ID, branch, skipSteps, intent, implementationProvider, implementation), &rr); err != nil {
 		return "", fmt.Errorf("no run started for %q: %v", branch, err)
 	}
 	return rr.RunID, nil
@@ -450,8 +503,8 @@ func activeRunLookupParams(repoID, branch string) *ipc.GetActiveRunParams {
 	return &ipc.GetActiveRunParams{RepoID: repoID, Branch: branch}
 }
 
-func rerunParams(repoID, branch string, skipSteps []types.StepName, intent, implementationProvider string) *ipc.RerunParams {
-	return &ipc.RerunParams{RepoID: repoID, Branch: branch, SkipSteps: skipSteps, Intent: intent, ImplementationProvider: implementationProvider}
+func rerunParams(repoID, branch string, skipSteps []types.StepName, intent, implementationProvider string, implementation ipc.ImplementationProvenance) *ipc.RerunParams {
+	return &ipc.RerunParams{RepoID: repoID, Branch: branch, SkipSteps: skipSteps, Intent: intent, ImplementationProvider: implementationProvider, Implementation: implementation}
 }
 
 // driveRun subscribes to a run and reconciles authoritative state on transition

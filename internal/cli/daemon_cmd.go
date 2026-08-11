@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/daemon"
@@ -110,6 +111,10 @@ func newDaemonNotifyPushCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			implementation, err := parseImplementationPushOptions(pushOptions)
+			if err != nil {
+				return err
+			}
 			gatePath, err := normalizeNotifyGatePath(gate)
 			if err != nil {
 				return err
@@ -135,6 +140,7 @@ func newDaemonNotifyPushCmd() *cobra.Command {
 				SkipSteps:              skipSteps,
 				Intent:                 intent,
 				ImplementationProvider: implementationProvider,
+				Implementation:         implementation,
 			}, &result)
 		},
 	}
@@ -226,29 +232,93 @@ func parseIntentPushOptions(options []string) (string, error) {
 	return intent, nil
 }
 
-const implementationProviderPushOptionPrefix = "no-mistakes.implementation-provider="
+// Implementation provenance rides the push as plain scalar options rather than
+// base64 like intent: every value is bounded to a short identifier character
+// set (internal/provenance), so it cannot contain a newline, a separator, or
+// anything else the line-oriented push-option transport would mangle.
+const (
+	implementationProviderPushOptionPrefix = "no-mistakes.implementation-provider="
+	implementationHarnessPushOptionPrefix  = "no-mistakes.implementation-harness="
+	implementationModelPushOptionPrefix    = "no-mistakes.implementation-model="
+	implementationEffortPushOptionPrefix   = "no-mistakes.implementation-effort="
+)
 
 func formatImplementationProviderPushOption(provider string) string {
-	provider = strings.TrimSpace(provider)
-	if provider == "" {
+	return formatScalarPushOption(implementationProviderPushOptionPrefix, provider)
+}
+
+// formatImplementationPushOptions encodes the passive provenance descriptors,
+// omitting each one the caller did not declare.
+func formatImplementationPushOptions(implementation ipc.ImplementationProvenance) []string {
+	var options []string
+	for prefix, value := range map[string]string{
+		implementationHarnessPushOptionPrefix: implementation.Harness,
+		implementationModelPushOptionPrefix:   implementation.Model,
+		implementationEffortPushOptionPrefix:  implementation.Effort,
+	} {
+		if option := formatScalarPushOption(prefix, value); option != "" {
+			options = append(options, option)
+		}
+	}
+	// Map iteration order is randomized; sort so a push's options are stable
+	// and a test can assert on them.
+	sort.Strings(options)
+	return options
+}
+
+func formatScalarPushOption(prefix, value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
 		return ""
 	}
-	return implementationProviderPushOptionPrefix + provider
+	return prefix + value
 }
 
 func parseImplementationProviderPushOptions(options []string) (string, error) {
-	provider := ""
+	return parseScalarPushOption(options, implementationProviderPushOptionPrefix, "implementation-provider")
+}
+
+// parseImplementationPushOptions extracts the passive provenance descriptors.
+// The daemon validates the values; this only reassembles them and refuses a
+// push that declared one descriptor twice with different values.
+func parseImplementationPushOptions(options []string) (ipc.ImplementationProvenance, error) {
+	var implementation ipc.ImplementationProvenance
+	var err error
+	if implementation.Harness, err = parseScalarPushOption(options, implementationHarnessPushOptionPrefix, "implementation-harness"); err != nil {
+		return ipc.ImplementationProvenance{}, err
+	}
+	if implementation.Model, err = parseScalarPushOption(options, implementationModelPushOptionPrefix, "implementation-model"); err != nil {
+		return ipc.ImplementationProvenance{}, err
+	}
+	if implementation.Effort, err = parseScalarPushOption(options, implementationEffortPushOptionPrefix, "implementation-effort"); err != nil {
+		return ipc.ImplementationProvenance{}, err
+	}
+	return implementation, nil
+}
+
+// parseScalarPushOption returns the single value declared for prefix, refusing
+// a push that declared it more than once with different values.
+//
+// "Seen" is tracked separately from the value because an explicitly empty
+// option (`<prefix>=`) is a declaration too. Conflating the two would make the
+// refusal order-dependent - `model=` then `model=opus` would be accepted while
+// the reverse was refused - and push options are untrusted input, so the rule
+// must hold in both orders.
+func parseScalarPushOption(options []string, prefix, label string) (string, error) {
+	found := ""
+	seen := false
 	for _, option := range options {
-		value, ok := strings.CutPrefix(option, implementationProviderPushOptionPrefix)
+		value, ok := strings.CutPrefix(option, prefix)
 		if !ok {
 			continue
 		}
-		if provider != "" && provider != value {
-			return "", fmt.Errorf("conflicting implementation-provider push options")
+		if seen && found != value {
+			return "", fmt.Errorf("conflicting %s push options", label)
 		}
-		provider = value
+		found = value
+		seen = true
 	}
-	return provider, nil
+	return found, nil
 }
 
 func formatSkipPushOptions(steps []types.StepName) []string {

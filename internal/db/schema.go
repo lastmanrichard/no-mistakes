@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS runs (
     no_mistakes_build_sha   TEXT,
     review_approved_head_sha TEXT,
     implementation_provider TEXT,
+    implementation_harness  TEXT,
+    implementation_model    TEXT,
+    implementation_effort   TEXT,
     reviewer_provider       TEXT,
     reviewer_model          TEXT,
     observed_reviewer_provider TEXT,
@@ -180,6 +183,14 @@ var migrationStatements = []string{
 	// No migration backfills an implementation provider from an agent name or
 	// transcript because neither proves who implemented the submitted change.
 	`ALTER TABLE runs ADD COLUMN implementation_provider TEXT`,
+	// Passive implementation provenance (internal/provenance): bounded,
+	// low-cardinality descriptors of the harness that produced the change.
+	// Nullable and never backfilled - an agent name, a model observed during a
+	// pipeline step, or a transcript proves none of these about the submitter,
+	// so a historical run honestly reads back as undeclared.
+	`ALTER TABLE runs ADD COLUMN implementation_harness TEXT`,
+	`ALTER TABLE runs ADD COLUMN implementation_model TEXT`,
+	`ALTER TABLE runs ADD COLUMN implementation_effort TEXT`,
 	`ALTER TABLE runs ADD COLUMN reviewer_provider TEXT`,
 	`ALTER TABLE runs ADD COLUMN reviewer_model TEXT`,
 	`ALTER TABLE runs ADD COLUMN observed_reviewer_provider TEXT`,

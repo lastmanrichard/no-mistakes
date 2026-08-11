@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/buildinfo"
+	"github.com/kunchenguid/no-mistakes/internal/provenance"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -923,5 +924,85 @@ func TestExistingRunCallerHasNoIndependentReviewState(t *testing.T) {
 	}
 	if err := d.SelectRunReviewer(run.ID, "anthropic", "opus"); err == nil {
 		t.Fatal("ordinary run accepted an independent reviewer")
+	}
+}
+
+func TestRunImplementationProvenanceRoundTripsAndStaysUndeclaredWhenAbsent(t *testing.T) {
+	d := openTestDB(t)
+	repo, err := d.InsertRepo("/tmp/provenance-run", "https://example.com/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	implementationProvider := "openai"
+	declared := provenance.Implementation{Harness: "pi", Model: "gpt-5.6-sol", Effort: "high"}
+	run, err := d.InsertRunWithIntentAndImplementation(repo.ID, "feature", "head", "base", nil, &implementationProvider, declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Implementation() != declared {
+		t.Fatalf("stored provenance = %#v, want %#v", got.Implementation(), declared)
+	}
+	wantIdentity := provenance.Identity{Provider: "openai", Implementation: declared}
+	if got.ImplementationIdentity() != wantIdentity {
+		t.Fatalf("identity = %#v, want %#v", got.ImplementationIdentity(), wantIdentity)
+	}
+
+	// A partially declared bundle must keep the undeclared descriptors NULL, so
+	// "not declared" never becomes an empty-string identity of its own.
+	partial, err := d.InsertRunWithIntentAndImplementation(repo.ID, "feature", "head2", "base", nil, nil, provenance.Implementation{Harness: "claude-code"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := d.GetRun(partial.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ImplementationHarness == nil || *stored.ImplementationHarness != "claude-code" {
+		t.Fatalf("harness = %#v", stored.ImplementationHarness)
+	}
+	if stored.ImplementationModel != nil || stored.ImplementationEffort != nil {
+		t.Fatalf("undeclared descriptors were stored as values: %#v", stored)
+	}
+}
+
+// Every pre-existing insertion path keeps its historical behavior: a run that
+// declared no provenance reads back undeclared, never a fabricated identity.
+func TestExistingRunInsertionPathsDeclareNoImplementationProvenance(t *testing.T) {
+	d := openTestDB(t)
+	repo, err := d.InsertRepo("/tmp/ordinary-provenance", "https://example.com/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	implementationProvider := "anthropic"
+	runs := map[string]func() (*Run, error){
+		"InsertRun": func() (*Run, error) { return d.InsertRun(repo.ID, "feature", "head", "base") },
+		"InsertRunWithIntent": func() (*Run, error) {
+			return d.InsertRunWithIntent(repo.ID, "feature", "head", "base", nil)
+		},
+		"InsertRunWithIntentAndImplementationProvider": func() (*Run, error) {
+			return d.InsertRunWithIntentAndImplementationProvider(repo.ID, "feature", "head", "base", nil, &implementationProvider)
+		},
+	}
+	for name, insert := range runs {
+		t.Run(name, func(t *testing.T) {
+			run, err := insert()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := d.GetRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !stored.Implementation().IsZero() {
+				t.Fatalf("%s invented implementation provenance: %#v", name, stored.Implementation())
+			}
+			if stored.ImplementationHarness != nil || stored.ImplementationModel != nil || stored.ImplementationEffort != nil {
+				t.Fatalf("%s stored non-NULL provenance columns: %#v", name, stored)
+			}
+		})
 	}
 }

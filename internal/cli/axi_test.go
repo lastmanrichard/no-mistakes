@@ -152,7 +152,7 @@ func TestAxiRunRejectsUnknownImplementationProviderBeforeOpeningRun(t *testing.T
 	cmd := &cobra.Command{}
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	if err := runAxiRun(cmd, false, nil, "goal", "gemini"); err == nil {
+	if err := runAxiRun(cmd, false, nil, "goal", "gemini", ipc.ImplementationProvenance{}); err == nil {
 		t.Fatal("unknown implementation provider succeeded")
 	}
 	if !strings.Contains(out.String(), "supported provider families are openai and anthropic") {
@@ -544,7 +544,7 @@ func TestConfigErrorForFreshAxiRunAllowsReattach(t *testing.T) {
 }
 
 func TestRerunParamsIncludeSkipSteps(t *testing.T) {
-	params := rerunParams("repo-1", "feature/x", []types.StepName{types.StepReview}, "user goal", "")
+	params := rerunParams("repo-1", "feature/x", []types.StepName{types.StepReview}, "user goal", "", ipc.ImplementationProvenance{})
 	if params.RepoID != "repo-1" || params.Branch != "feature/x" || params.Intent != "user goal" {
 		t.Fatalf("unexpected rerun params: %#v", params)
 	}
@@ -874,7 +874,7 @@ func TestAxiRunReportsInvalidGlobalConfig(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
 	cmd.SetOut(&out)
-	if err := runAxiRun(cmd, false, nil, "user goal", ""); err == nil {
+	if err := runAxiRun(cmd, false, nil, "user goal", "", ipc.ImplementationProvenance{}); err == nil {
 		t.Fatalf("axi run should fail on invalid global config:\n%s", out.String())
 	}
 	got := out.String()

@@ -148,6 +148,12 @@ Run the pipeline and decide on its findings as they come up:
    append `--implementation-provider openai` or `--implementation-provider anthropic`
    with the family that implemented the change. Do not infer or add this flag for
    ordinary callers; when absent, review keeps its configured agent behavior.
+   An orchestrator may likewise pass `--implementation-harness`,
+   `--implementation-model`, and `--implementation-effort` to record how the
+   change was produced. These are passive provenance: they change no reviewer, no
+   agent, and no gate. Pass them only with values an orchestrator gave you - never
+   guess them, and never put prompts, paths, or secrets in them. Short identifiers
+   only; the values are stored and shown locally, so treat them like a commit message.
    `axi run` and every `axi respond` block synchronously - the review, test,
    and CI steps can each take **several minutes**, so a single call may not
    return for a while. That is normal; allow a long timeout and do not cancel

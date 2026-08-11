@@ -194,6 +194,7 @@ It never sends a SHA, run ID, path, branch name, URL, remote name, or command ar
 
 Everything sent remotely is low-cardinality: command names, statuses, durations, counts, flag booleans, agent and step names, and - on the single terminal `run finished` event - the bounded performance rollup `agent_invocations`, `resumed_invocations`, and `fallback_invocations` (small counts only).
 Run IDs, repository paths, branch names, session identities, prompts, model outputs, diffs, and per-invocation performance records are never sent.
+Implementation provenance values (`--implementation-provider`, `--implementation-harness`, `--implementation-model`, `--implementation-effort`) are never sent either; remote telemetry records only whether a run declared them.
 
 Detailed performance evidence stays on the machine in the local state database (`<NM_HOME>/state.sqlite`): one `agent_invocations` row per agent invocation, plus each run's accumulated parked-at-gate time.
 Each row records run and step identity, purpose (such as review/review-fix/housekeeping), the reported model and its provider, the cold/started/resumed/fallback session mode, a truncated session-identity hash, timestamps, duration, exit status, and failure category, alongside the session-fidelity metrics below.
@@ -208,7 +209,10 @@ The legacy raw input, output, and cache-read token counters render numerically; 
 - Context: `workload_files`/`workload_lines` (bounded change size), `finding_count` (findings in the structured output), and `fallback_reason` (why a failed resume forced a fresh session, one of transient/parse/exit/spawn/unsupported/other).
 
 The count and timing definitions live in one authoritative place (`internal/agent/invocationmetrics.go`).
-Inspect the evidence with `no-mistakes stats --agents` (per-purpose aggregates, including a `METRICS` coverage count so a real zero is distinguishable from missing instrumentation) or `no-mistakes stats --run <id>` (one run's invocations, the per-round-vs-cumulative token split, and parked time).
+
+Each run also stores the implementation provenance its caller declared (`implementation_provider`, `implementation_harness`, `implementation_model`, `implementation_effort`) on the `runs` row. The values are bounded, canonicalized, low-cardinality identifiers validated by `internal/provenance`: free text, paths, URLs, and `user:password` pairs cannot be represented in the grammar at all, and known credential token formats are refused by prefix as a best-effort backstop. That backstop is not a secret filter - declare only identifiers you would put in a commit message, because whatever is accepted is stored locally and rendered in local status and statistics. Because the run ID already links `runs` to `step_results`, `step_rounds`, and `agent_invocations`, this is the join key for comparing implementation identities - there is no separate provenance store or metric.
+
+Inspect the evidence with `no-mistakes stats --agents` (per-purpose aggregates, including a `METRICS` coverage count so a real zero is distinguishable from missing instrumentation), `no-mistakes stats --implementations` (one row per implementation identity with its runs' outcome, findings, review rounds, agent cost, and delivery results), or `no-mistakes stats --run <id>` (one run's implementation identity and reviewer, its invocations, the per-round-vs-cumulative token split, and parked time).
 
 ## `NO_MISTAKES_TELEMETRY`
 

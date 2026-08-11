@@ -22,6 +22,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/procreap"
+	"github.com/kunchenguid/no-mistakes/internal/provenance"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -630,14 +631,23 @@ func (m *RunManager) HandlePushReceived(ctx context.Context, params *ipc.PushRec
 		return "", fmt.Errorf("unknown repo for gate %s", params.Gate)
 	}
 
+	// A push option is untrusted input, so bound the passive provenance before
+	// anything can be created from it. This runs ahead of run creation and of
+	// cancelling any active run, so a malformed declaration is refused without
+	// superseding valid in-flight work.
+	implementation, err := parseImplementationProvenance(params.Implementation)
+	if err != nil {
+		return "", err
+	}
+
 	branch := branchFromRef(params.Ref)
-	return m.startRun(ctx, repo, branch, params.New, params.Old, "push", params.SkipSteps, params.Intent, params.ImplementationProvider)
+	return m.startRun(ctx, repo, branch, params.New, params.Old, "push", params.SkipSteps, params.Intent, params.ImplementationProvider, implementation)
 }
 
 // HandleRerun creates a new run for the latest gate head on a branch. An
 // explicit intent overrides the selected run. Otherwise an authoritative
 // intent is inherited byte-for-byte; runs without one infer intent afresh.
-func (m *RunManager) HandleRerun(ctx context.Context, repoID, branch, previousRunID string, skipSteps []types.StepName, intent, implementationProvider string) (string, error) {
+func (m *RunManager) HandleRerun(ctx context.Context, repoID, branch, previousRunID string, skipSteps []types.StepName, intent, implementationProvider string, implementation ipc.ImplementationProvenance) (string, error) {
 	repo, err := m.db.GetRepo(repoID)
 	if err != nil {
 		return "", fmt.Errorf("get repo: %w", err)
@@ -711,7 +721,26 @@ func (m *RunManager) HandleRerun(ctx context.Context, repoID, branch, previousRu
 		implementationProvider = *selectedRun.ImplementationProvider
 	}
 
-	return m.startRunWithIntentSource(ctx, repo, branch, headSHA, baseSHA, "rerun", skipSteps, intent, intentSource, implementationProvider)
+	// Passive provenance is inherited on the same terms as the provider: the
+	// prior run's record is history, so a differing supplied value is refused
+	// rather than quietly replacing what that run declared.
+	suppliedImplementation, err := parseImplementationProvenance(implementation)
+	if err != nil {
+		return "", err
+	}
+	inheritedImplementation, err := provenance.Reconcile(selectedRun.Implementation(), suppliedImplementation)
+	if err != nil {
+		return "", err
+	}
+
+	return m.startRunWithIntentSource(ctx, repo, branch, headSHA, baseSHA, "rerun", skipSteps, intent, intentSource, implementationProvider, inheritedImplementation)
+}
+
+// parseImplementationProvenance validates caller-supplied provenance at the
+// daemon boundary. A push option and an IPC field are equally untrusted input,
+// so neither reaches storage before this bound is applied.
+func parseImplementationProvenance(supplied ipc.ImplementationProvenance) (provenance.Implementation, error) {
+	return provenance.New(supplied.Harness, supplied.Model, supplied.Effort)
 }
 
 // fetchRunDefaultBranch fetches the trusted branch from the refreshed
@@ -731,14 +760,14 @@ func fetchRunDefaultBranch(ctx context.Context, workDir string, repo *db.Repo) e
 // startRun creates a run, sets up a worktree, and launches pipeline execution.
 // A non-empty intent is stamped onto the run as agent-supplied, so the intent
 // step uses it instead of inferring from transcripts.
-func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, implementationProvider string) (string, error) {
-	return m.startRunWithIntentSource(ctx, repo, branch, headSHA, baseSHA, trigger, skipSteps, intent, db.RunIntentSourceAgent, implementationProvider)
+func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, implementationProvider string, implementation provenance.Implementation) (string, error) {
+	return m.startRunWithIntentSource(ctx, repo, branch, headSHA, baseSHA, trigger, skipSteps, intent, db.RunIntentSourceAgent, implementationProvider, implementation)
 }
 
 // startRunWithIntentSource is the common run-creation path. source is empty
 // when no intent is supplied, RunIntentSourceAgent for a new explicit
 // override, and RunIntentSourceRerun for inherited explicit intent.
-func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, source, implementationProvider string) (string, error) {
+func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, source, implementationProvider string, implementation provenance.Implementation) (string, error) {
 	branchRole := telemetryBranchRole(branch, repo.DefaultBranch)
 	trackStartFailure := func(stage string) {
 		telemetry.Track("run", telemetry.Fields{
@@ -802,7 +831,7 @@ func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo
 		runIntent = &db.RunIntent{Summary: storedIntent, Source: source, Score: 1}
 	}
 
-	run, err := m.db.InsertRunWithIntentAndImplementationProvider(repo.ID, branch, headSHA, baseSHA, runIntent, storedImplementationProvider)
+	run, err := m.db.InsertRunWithIntentAndImplementation(repo.ID, branch, headSHA, baseSHA, runIntent, storedImplementationProvider, implementation)
 	if err != nil {
 		trackStartFailure("create_run")
 		return "", fmt.Errorf("create run: %w", err)

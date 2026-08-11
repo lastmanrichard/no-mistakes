@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/buildinfo"
+	"github.com/kunchenguid/no-mistakes/internal/provenance"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -28,7 +29,16 @@ type Run struct {
 	ReviewApprovedHeadSHA *string
 	// ImplementationProvider is immutable caller-supplied provenance. When set,
 	// review routing must use an independently selected provider family.
-	ImplementationProvider   *string
+	ImplementationProvider *string
+	// ImplementationHarness, ImplementationModel, and ImplementationEffort are
+	// immutable, passive provenance validated by internal/provenance. They
+	// describe how the submitted change was produced and drive nothing: no
+	// reviewer selection, no agent selection, no gate. Each is nil when the
+	// caller did not declare it, which is also how every run predating these
+	// columns reads back.
+	ImplementationHarness    *string
+	ImplementationModel      *string
+	ImplementationEffort     *string
 	ReviewerProvider         *string
 	ReviewerModel            *string
 	ObservedReviewerProvider *string
@@ -73,14 +83,15 @@ type Run struct {
 	UpdatedAt       int64
 }
 
-const runColumns = `id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, review_approved_head_sha, implementation_provider, reviewer_provider, reviewer_model, observed_reviewer_provider, observed_reviewer_model, status, pr_url, pr_state, pr_state_observed_at, ci_ready_at, COALESCE(ci_ready_no_ci, 0), last_pushed_sha, push_target_kind, push_target_fingerprint, push_ref, last_pushed_at, push_generation, COALESCE(push_active, 0), terminal_head_verified_at, custody_returned_at, error, awaiting_agent_since, COALESCE(parked_ms, 0), intent, intent_source, intent_session_id, intent_score, created_at, updated_at`
+const runColumns = `id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, review_approved_head_sha, implementation_provider, implementation_harness, implementation_model, implementation_effort, reviewer_provider, reviewer_model, observed_reviewer_provider, observed_reviewer_model, status, pr_url, pr_state, pr_state_observed_at, ci_ready_at, COALESCE(ci_ready_no_ci, 0), last_pushed_sha, push_target_kind, push_target_fingerprint, push_ref, last_pushed_at, push_generation, COALESCE(push_active, 0), terminal_head_verified_at, custody_returned_at, error, awaiting_agent_since, COALESCE(parked_ms, 0), intent, intent_source, intent_session_id, intent_score, created_at, updated_at`
 
 func scanRun(row interface {
 	Scan(...any) error
 }, r *Run) error {
 	return row.Scan(
 		&r.ID, &r.RepoID, &r.Branch, &r.HeadSHA, &r.BaseSHA, &r.SubmittedHeadSHA, &r.NoMistakesVersion, &r.NoMistakesBuildSHA, &r.ReviewApprovedHeadSHA,
-		&r.ImplementationProvider, &r.ReviewerProvider, &r.ReviewerModel, &r.ObservedReviewerProvider, &r.ObservedReviewerModel, &r.Status,
+		&r.ImplementationProvider, &r.ImplementationHarness, &r.ImplementationModel, &r.ImplementationEffort,
+		&r.ReviewerProvider, &r.ReviewerModel, &r.ObservedReviewerProvider, &r.ObservedReviewerModel, &r.Status,
 		&r.PRURL, &r.PRState, &r.PRStateObservedAt, &r.CIReadyAt, &r.CIReadyNoCI,
 		&r.LastPushedSHA, &r.PushTargetKind, &r.PushTargetFingerprint, &r.PushRef,
 		&r.LastPushedAt, &r.PushGeneration, &r.PushActive, &r.TerminalHeadVerifiedAt,
@@ -99,10 +110,19 @@ func (d *DB) InsertRunWithIntent(repoID, branch, headSHA, baseSHA string, intent
 	return d.InsertRunWithIntentAndImplementationProvider(repoID, branch, headSHA, baseSHA, intent, nil)
 }
 
-// InsertRunWithIntentAndImplementationProvider creates a run with immutable,
-// structured implementation provenance. Existing insertion paths delegate with
-// nil and retain their historical behavior.
+// InsertRunWithIntentAndImplementationProvider creates a run with immutable
+// reviewer-routing provenance and no passive provenance. Existing insertion
+// paths delegate with nil and retain their historical behavior.
 func (d *DB) InsertRunWithIntentAndImplementationProvider(repoID, branch, headSHA, baseSHA string, intent *RunIntent, implementationProvider *string) (*Run, error) {
+	return d.InsertRunWithIntentAndImplementation(repoID, branch, headSHA, baseSHA, intent, implementationProvider, provenance.Implementation{})
+}
+
+// InsertRunWithIntentAndImplementation creates a run with the caller's complete
+// immutable implementation provenance: the reviewer-routing provider family and
+// the passive harness/model/effort descriptors. Callers must have validated
+// both before reaching here; storage records what it is given and never
+// normalizes, infers, or backfills provenance afterwards.
+func (d *DB) InsertRunWithIntentAndImplementation(repoID, branch, headSHA, baseSHA string, intent *RunIntent, implementationProvider *string, implementation provenance.Implementation) (*Run, error) {
 	ts := now()
 	version := buildinfo.CurrentVersion()
 	buildSHA := buildinfo.Commit
@@ -116,6 +136,9 @@ func (d *DB) InsertRunWithIntentAndImplementationProvider(repoID, branch, headSH
 		NoMistakesVersion:      &version,
 		NoMistakesBuildSHA:     &buildSHA,
 		ImplementationProvider: implementationProvider,
+		ImplementationHarness:  optionalText(implementation.Harness),
+		ImplementationModel:    optionalText(implementation.Model),
+		ImplementationEffort:   optionalText(implementation.Effort),
 		Status:                 types.RunPending,
 		CreatedAt:              ts,
 		UpdatedAt:              ts,
@@ -127,13 +150,50 @@ func (d *DB) InsertRunWithIntentAndImplementationProvider(repoID, branch, headSH
 		r.IntentScore = &intent.Score
 	}
 	_, err := d.sql.Exec(
-		`INSERT INTO runs (id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, implementation_provider, status, pr_state, intent, intent_source, intent_session_id, intent_score, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.RepoID, r.Branch, r.HeadSHA, r.BaseSHA, headSHA, r.NoMistakesVersion, r.NoMistakesBuildSHA, r.ImplementationProvider, r.Status, r.Intent, r.IntentSource, r.IntentSessionID, r.IntentScore, r.CreatedAt, r.UpdatedAt,
+		`INSERT INTO runs (id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, implementation_provider, implementation_harness, implementation_model, implementation_effort, status, pr_state, intent, intent_source, intent_session_id, intent_score, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.RepoID, r.Branch, r.HeadSHA, r.BaseSHA, headSHA, r.NoMistakesVersion, r.NoMistakesBuildSHA, r.ImplementationProvider,
+		r.ImplementationHarness, r.ImplementationModel, r.ImplementationEffort,
+		r.Status, r.Intent, r.IntentSource, r.IntentSessionID, r.IntentScore, r.CreatedAt, r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert run: %w", err)
 	}
 	return r, nil
+}
+
+// optionalText stores an undeclared descriptor as SQL NULL rather than an empty
+// string, so "not declared" stays one value in the column and in every report.
+func optionalText(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+// Implementation returns the run's passive implementation provenance.
+func (r *Run) Implementation() provenance.Implementation {
+	return provenance.Implementation{
+		Harness: derefText(r.ImplementationHarness),
+		Model:   derefText(r.ImplementationModel),
+		Effort:  derefText(r.ImplementationEffort),
+	}
+}
+
+// ImplementationIdentity returns the run's complete implementation identity:
+// the reviewer-routing provider family plus the passive descriptors. It is the
+// join key local reports group by.
+func (r *Run) ImplementationIdentity() provenance.Identity {
+	return provenance.Identity{
+		Provider:       derefText(r.ImplementationProvider),
+		Implementation: r.Implementation(),
+	}
+}
+
+func derefText(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 // GetRun returns a run by ID.
